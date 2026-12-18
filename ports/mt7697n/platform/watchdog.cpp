@@ -12,13 +12,16 @@ extern "C" {
 namespace mt7697 {
 namespace {
 std::atomic<uint32_t> last_beat{0};
+std::atomic<uint32_t> restart_at{0};
+std::atomic<bool> restart_due{false};
 bool running = false;
 uint32_t now_ms() { return xTaskGetTickCount() * portTICK_PERIOD_MS; }
 void supervise(void*) {
   for (;;) {
     // Read the beat first: a later beat must not appear to lie in the future.
     const uint32_t beat = last_beat.load();
-    if (loop_stalled(now_ms(), beat)) {
+    const bool overdue = restart_due.load() && static_cast<int32_t>(now_ms() - restart_at.load()) >= 0;
+    if (overdue || loop_stalled(now_ms(), beat)) {
       prepare_watchdog_restart();
       restart();
     }
@@ -29,6 +32,10 @@ void supervise(void*) {
 }
 bool loop_stalled(uint32_t now, uint32_t beat) { return now - beat >= kLoopLimitMs; }
 void watchdog_beat() { last_beat.store(now_ms()); }
+void watchdog_restart_within(uint32_t ms) {
+  restart_at.store(now_ms() + ms);
+  restart_due.store(true);
+}
 bool watchdog_begin() {
   if (running) return true;
   watchdog_beat();

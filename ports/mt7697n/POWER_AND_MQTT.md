@@ -110,7 +110,8 @@ The light stays as it is during an outage. Reconnection escalates:
 While offline the lamp asks the radio processor every 20 seconds whether it still answers.
 After two missed answers no other radio command is sent, because the SDK can block on them
 forever. The lamp then restarts one minute into the outage, or after five minutes if it was
-never online since boot. A router that is merely switched off does not cause this restart.
+never online since boot. If that restart blocks, the supervisor completes it after ten
+seconds and the reason reads `Watchdog`. A router that is merely switched off does not cause this restart.
 
 Independently, a supervisor restarts the lamp when the main loop stops for 60 seconds, and
 the 30-second hardware watchdog covers a stopped scheduler. Both report the restart reason
