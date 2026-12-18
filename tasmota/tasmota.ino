@@ -47,6 +47,7 @@
 #ifdef USE_WEBSERVER
 #include <platform/native_webserver.h>
 #include <platform/outage_record.h>
+#include <platform/watchdog.h>
 #endif
 extern "C" {
 #include <wifi_api.h>
@@ -458,6 +459,10 @@ void setup(void) {
 #ifdef USE_ESP32_WDT
   enableLoopWDT();          // enabled WDT Watchdog on Arduino `loop()` - must return before 5s or called `feedLoopWDT();` - included in `yield()`
 #endif // USE_ESP32_WDT
+
+#ifdef TASMOTA_PLATFORM_MT7697N
+  mt7697::watchdog_begin();
+#endif
 
   RtcPreInit();
   SettingsInit();
@@ -888,6 +893,7 @@ void loop(void) {
   uint32_t my_sleep = millis();
 
 #ifdef TASMOTA_PLATFORM_MT7697N
+  mt7697::watchdog_beat();
   NativeRtcPoll();
   WifiPollNtp();
   NativeOtaPoll();

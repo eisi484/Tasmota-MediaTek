@@ -4480,9 +4480,10 @@ void CmndTcpStatus(void) {
 void NativeWifiAppendOutage(const char* name, const mt7697::OutageRecord& r) {
   // Steps and tries in order: 0 wait, 1 reload, 2 radio off/on, 3 reconnect.
   ResponseAppend_P(PSTR(",\"%s\":{\"Seconds\":%u,\"Step\":%u,\"Tries\":[%u,%u,%u,%u],\"Reload\":%d,\"Radio\":%d,"
-                        "\"Disconnect\":%d,\"Failures\":%u,\"FailureCode\":\"%06X\"}"),
+                        "\"Disconnect\":%d,\"Failures\":%u,\"FailureCode\":\"%06X\",\"Unanswered\":%u}"),
     name, unsigned(r.duration), unsigned(r.step), r.tries[0], r.tries[1], r.tries[2], r.tries[3],
-    int(r.reload_result), int(r.radio_result), int(r.disconnect_result), unsigned(r.failures), unsigned(r.failure_code));
+    int(r.reload_result), int(r.radio_result), int(r.disconnect_result), unsigned(r.failures), unsigned(r.failure_code),
+    unsigned(r.unresponsive));
 }
 
 void CmndWifiStatus(void) {

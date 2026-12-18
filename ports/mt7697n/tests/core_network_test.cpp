@@ -67,6 +67,9 @@ struct {
 } WiFi;
 uint32_t dns_servers[2] = {0x01B2A8C0, 0};
 namespace mt7697 { uint32_t station_dns_server(uint8_t index) { return dns_servers[index]; } }
+bool radio_answers = true;
+int probes = 0;
+namespace mt7697 { bool station_responsive() { ++probes; return radio_answers; } }
 #include "tasmota_support/support_wifi_mt7697.ino"
 
 int main() {
@@ -159,6 +162,30 @@ int main() {
   run(20);
   assert(TasmotaGlobal.restart_flag==2 && manager_starts==managers);
   TasmotaGlobal.restart_flag=0;
+  // The radio processor stops answering: restart quickly and call nothing else.
+  TasmotaGlobal.power=1;
+  driver.connected=true;run(90);
+  assert(WifiState()==WIFI_RESTART);
+  probes=0;radio_answers=false;driver.connected=false;
+  const int dead_recoveries=driver.recoveries;
+  run(58);
+  assert(!TasmotaGlobal.restart_flag && probes==2);
+  run(5);
+  assert(TasmotaGlobal.restart_flag==2 && driver.recoveries==dead_recoveries && probes<=3);
+  assert(mt7697::load_outage(saved) && saved.unresponsive>=2 && saved.duration<=64);
+  // One missed answer is not enough, and a recovered radio resets the count.
+  radio_answers=true;driver.connected=true;run(25);TasmotaGlobal.restart_flag=0;
+  driver.connected=false;radio_answers=false;run(25);radio_answers=true;run(20);radio_answers=false;run(18);
+  assert(!TasmotaGlobal.restart_flag && NativeWifiOutage.unanswered<2);
+  radio_answers=true;driver.connected=true;run(90);
+  // Never online since boot: wait longer, and do not open the setup AP on a dead radio.
+  driver.connected=false;radio_answers=false;
+  NativeWifiOutage={};NativeWifiOutage.since=UpTime();
+  run(290);
+  assert(!TasmotaGlobal.restart_flag && manager_starts==managers);
+  run(20);
+  assert(TasmotaGlobal.restart_flag==2 && manager_starts==managers);
+  radio_answers=true;driver.connected=true;run(90);TasmotaGlobal.restart_flag=0;driver.connected=false;run(1);
   // Never online since boot: the setup AP opens once, then the station resumes.
   TasmotaGlobal.power=1;
   NativeWifiOutage={};NativeWifiOutage.since=UpTime();

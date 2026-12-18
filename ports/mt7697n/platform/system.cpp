@@ -20,6 +20,7 @@ ResetReason boot_reason = ResetReason::Unknown;
 constexpr uint32_t boot_magic = 0x32534154;  // "TAS2", retention format version.
 constexpr uint32_t running = 0x314E5552;
 constexpr uint32_t restarting = 0x31545352;
+constexpr uint32_t stalled = 0x31474457;
 void write_boot_record(uint32_t state) {
   mt7697_boot_record[0] = 0;  // Commit the signature last.
   mt7697_boot_record[1] = ~boot_magic;
@@ -34,13 +35,16 @@ void capture_reset_reason() {
   const uint32_t state = mt7697_boot_record[2];
   const bool retained = mt7697_boot_record[0] == boot_magic &&
       mt7697_boot_record[1] == ~boot_magic && mt7697_boot_record[3] == ~state &&
-      (state == running || state == restarting);
+      (state == running || state == restarting || state == stalled);
   switch (hal_wdt_get_reset_status()) {
     case HAL_WDT_TIMEOUT_RESET: boot_reason = ResetReason::Watchdog; break;
-    case HAL_WDT_SOFTWARE_RESET: boot_reason = ResetReason::Software; break;
+    case HAL_WDT_SOFTWARE_RESET:
+      boot_reason = retained && state == stalled ? ResetReason::Watchdog : ResetReason::Software;
+      break;
     default:
       if (!retained) boot_reason = ResetReason::PowerOn;
       else if (state == restarting) boot_reason = ResetReason::Software;
+      else if (state == stalled) boot_reason = ResetReason::Watchdog;
       else boot_reason = ResetReason::Unknown;  // Unplanned reset while powered.
       break;
   }
@@ -48,6 +52,7 @@ void capture_reset_reason() {
   write_boot_record(running);
 }
 void prepare_restart() { write_boot_record(restarting); }
+void prepare_watchdog_restart() { write_boot_record(stalled); }
 ResetReason reset_reason() { return boot_reason; }
 const char* reset_reason_text() {
   switch (boot_reason) {
@@ -71,6 +76,8 @@ uint32_t application_capacity() {
          reinterpret_cast<uintptr_t>(&__FLASH_segment_start__);
 }
 [[noreturn]] void restart() {
+  // The bootloader may install an update, which takes longer than the watchdog allows.
+  hal_wdt_disable(HAL_WDT_DISABLE_MAGIC);
   hal_sys_reboot(HAL_SYS_REBOOT_MAGIC, 0);
   abort(); // A full-system reboot must not return.
 }

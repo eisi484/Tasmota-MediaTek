@@ -8,7 +8,7 @@ __attribute__((section(".outage_retained"), used)) volatile uint32_t mt7697_outa
 }
 namespace mt7697 {
 namespace {
-constexpr uint32_t magic = 0x3154554F;  // "OUT1", format version.
+constexpr uint32_t magic = 0x3254554F;  // "OUT2", format version.
 constexpr unsigned words = sizeof(OutageRecord) / 4;
 static_assert(sizeof(OutageRecord) % 4 == 0 && words <= 14, "Outage record exceeds retained SRAM");
 uint32_t checksum(const uint32_t* data) {

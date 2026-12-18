@@ -12,6 +12,7 @@ struct OutageRecord {
   uint32_t failures = 0;          // SDK connection-failure events
   uint32_t failure_code = 0;      // Last event: port, reason low, reason high
   uint32_t step = 0;              // RecoveryStep active at the end
+  uint32_t unresponsive = 0;      // The radio processor stopped answering
 };
 void save_outage(const OutageRecord& record);
 bool load_outage(OutageRecord& record);
