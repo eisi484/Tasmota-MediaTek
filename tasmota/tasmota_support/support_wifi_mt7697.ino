@@ -9,8 +9,8 @@
 
 // Outage policy in seconds. Station attempts continue throughout.
 const uint32_t NATIVE_WIFI_AP_DELAY = 180;         // Setup AP, only if this boot was never online
-const uint32_t NATIVE_WIFI_RESTART_DARK = 900;     // Last resort while the lamp is off
-const uint32_t NATIVE_WIFI_RESTART_LIT = 3600;     // Last resort while the lamp is on
+const uint32_t NATIVE_WIFI_RESTART_DARK = 600;     // Last resort while the lamp is off
+const uint32_t NATIVE_WIFI_RESTART_LIT = 900;      // Last resort while the lamp is on
 
 struct {
   uint32_t since = 0;            // UpTime() when last online, or boot
@@ -18,6 +18,7 @@ struct {
   bool ap_tried = false;
   bool ap_active = false;        // The setup AP was opened automatically
   bool connect_pending = false;  // Connect once a failed station stop recovers
+  uint32_t last = 0;             // Duration of the last finished outage
 } NativeWifiOutage;
 
 void WifiSetState(uint8_t state) {
@@ -111,6 +112,8 @@ void NativeWifiFallbackBegin(void) {
 
 void NativeWifiCheckOutage(bool online) {
   if (online) {
+    const uint32_t finished = UpTime() - NativeWifiOutage.since;
+    if (finished > 5) { NativeWifiOutage.last = finished; }  // Checked about once per second
     NativeWifiOutage.since = UpTime();
     NativeWifiOutage.was_online = true;
     return;

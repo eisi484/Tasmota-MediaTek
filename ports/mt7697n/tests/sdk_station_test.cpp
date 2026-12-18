@@ -94,7 +94,7 @@ int main() {
   assert(station_stop());assert(!station_online());
   // Every configuration error blocks success and can be cleaned up.
   for (int i=1;i<=6;++i) {
-    calls=0;fail_call=i;assert(!station_start("router","password"));
+    link_status=1;calls=0;fail_call=i;assert(!station_start("router","password"));
     assert(!station_online());fail_call=0;assert(station_stop());
   }
   missing=true;assert(!station_start("router","password"));missing=false;
@@ -130,5 +130,20 @@ int main() {
   ready_result=0;assert(station_online() && ready_calls==notified+2);
   assert(station_online() && ready_calls==notified+2);
   assert(station_dns_server(0)==0x01B2A8C0u && station_dns_server(1)==0 && station_dns_server(2)==0);
+  // After a lost link the radio rejects the disconnect; retries must go on.
+  link_status=0;calls=0;fail_call=1;
+  unsigned idle=station_diagnostics().idle_disconnects;
+  assert(station_stop() && station_diagnostics().idle_disconnects==idle+1);
+  calls=0;fail_call=2;sequence.clear();
+  assert(station_start("router","password") && sequence=="IDSAKR");
+  assert(station_diagnostics().idle_disconnects==idle+2 && station_diagnostics().disconnect_result==-1);
+  // A remaining association is still a failure.
+  link_status=1;calls=0;fail_call=1;
+  const unsigned stop_failures=station_diagnostics().stop_failures;
+  assert(!station_stop() && station_diagnostics().stop_failures==stop_failures+1);
+  calls=0;fail_call=2;
+  assert(!station_start("router","password"));
+  assert(!strcmp(station_diagnostics().failed_step,"disconnect"));
+  fail_call=0;
   puts("SDK station: thread ownership, fresh leases, DNS servers, WPA2/AES, failure paths passed");
 }

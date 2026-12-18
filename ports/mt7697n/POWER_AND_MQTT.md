@@ -79,8 +79,9 @@ leaving the station in a fault state until the next power cycle.
 - If it was never online since boot, the setup AP opens once after about three minutes.
   Its three-minute timeout returns to the saved network without a restart. A setup AP
   opened on request still ends with a restart.
-- As a last resort the lamp restarts after 15 minutes offline while the light is off, or
-  after 60 minutes while it is on. With `SetOption0 1` the power state is restored.
+- As a last resort the lamp restarts after 10 minutes offline while the light is off, or
+  after 15 minutes while it is on. With `SetOption0 1` the power state is restored.
 
-These times are constants in `support_wifi_mt7697.ino`. The policy is covered by host tests
+`WifiStatus` shows the station state, attempts, failures and the last outage in seconds.
+The times are constants in `support_wifi_mt7697.ino`. The policy is covered by host tests
 with a simulated radio; it has not been validated on hardware yet.
