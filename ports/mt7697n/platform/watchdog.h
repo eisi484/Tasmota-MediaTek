@@ -13,5 +13,6 @@ void watchdog_beat();  // Called by every main-loop pass.
 // The caller is about to restart. The supervisor does it after this time if the
 // caller blocks; further beats do not postpone it.
 void watchdog_restart_within(uint32_t ms);
+void watchdog_restart_cancel();
 bool loop_stalled(uint32_t now, uint32_t last_beat);
 }

@@ -69,7 +69,7 @@ bool NativeWifiStartAP(const char* name, const char* passphrase, int channel) {
     mt7697::reset_reason_text(),mt7697::free_heap(),mt7697::stack_low_water_bytes());
   const bool first_init=!wifi_ready();
   if (!mt7697::prepare_setup_ap(name,passphrase?passphrase:"",channel)) return false;
-  init_global_connsys();
+  mt7697::radio_begin();
   AddLog(LOG_LEVEL_INFO,PSTR("WIF: Radio ready; configuring setup AP"));
   const auto configure=[&]() {
     // Mode changes start the AP immediately, so the radio must be running.

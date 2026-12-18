@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sdk_network.h"
 #include "wifi_startup.h"
+#include "system.h"
+#include "watchdog.h"
 #ifdef MT7697_NETWORK_TRACE
 #include "rx_trace.h"
 #endif
@@ -135,12 +137,23 @@ bool start_failed(const char* step) {
 }
 const StationDiagnostics& station_diagnostics() { return diagnostics; }
 
+void radio_begin() {
+  if (wifi_ready()) return;
+  // After a watchdog restart only the regular limit applies, so that a radio
+  // that stays unavailable cannot cause rapid restarts.
+  const bool limited = reset_reason() != ResetReason::Watchdog;
+  const uint32_t begin = millis();
+  if (limited) watchdog_restart_within(15000);
+  init_global_connsys();
+  if (limited) watchdog_restart_cancel();
+  diagnostics.init_ms = millis() - begin;
+}
 bool station_start(const char* ssid, const char* password) {
   ++diagnostics.starts;
   const bool initialized = wifi_ready();
   started = false;
   ip_ready_notified = false;
-  init_global_connsys();
+  radio_begin();
   // The Arduino BSP initializes this to STATIC. That makes the supplicant
   // release radio acquisition privilege before DHCP has received its offer.
   // Keep the driver in DHCP mode and signal IP-ready only after a bound lease.

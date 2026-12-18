@@ -4489,9 +4489,9 @@ void NativeWifiAppendOutage(const char* name, const mt7697::OutageRecord& r) {
 void CmndWifiStatus(void) {
   const auto& d = mt7697::station_diagnostics();
   Response_P(PSTR("{\"WifiStatus\":{\"State\":%u,\"Error\":%u,\"Starts\":%u,\"StartFailures\":%u,"
-                  "\"FailedStep\":\"%s\",\"Stops\":%u,\"StopFailures\":%u,\"IdleDisconnects\":%u"),
+                  "\"FailedStep\":\"%s\",\"Stops\":%u,\"StopFailures\":%u,\"IdleDisconnects\":%u,\"RadioInit\":%u"),
     unsigned(mt7697::station().state()), unsigned(mt7697::station().error()),
-    d.starts, d.start_failures, d.failed_step, d.stops, d.stop_failures, d.idle_disconnects);
+    d.starts, d.start_failures, d.failed_step, d.stops, d.stop_failures, d.idle_disconnects, d.init_ms);
   if (NativeWifiOutage.last.duration) { NativeWifiAppendOutage(PSTR("Recovered"), NativeWifiOutage.last); }
   mt7697::OutageRecord saved;
   if (mt7697::load_outage(saved)) { NativeWifiAppendOutage(PSTR("Restarted"), saved); }
