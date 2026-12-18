@@ -102,7 +102,30 @@ bool interface_request(bool link, bool reset, bool* online = nullptr) {
 }
 Network& station() { return station_network; }
 
+namespace {
+StationDiagnostics diagnostics;
+// Without an association there is nothing to disconnect, and the radio may
+// reject the request. Only an association that remains is a failure; otherwise
+// every retry after a lost link would abort here.
+bool disconnect_station() {
+  const int result = wifi_connection_disconnect_ap();
+  if (result >= 0) return true;
+  diagnostics.disconnect_result = result;
+  uint8_t link = 0;
+  if (wifi_connection_get_link_status(&link) < 0 || link == WIFI_STATUS_LINK_CONNECTED) return false;
+  ++diagnostics.idle_disconnects;
+  return true;
+}
+bool start_failed(const char* step) {
+  ++diagnostics.start_failures;
+  diagnostics.failed_step = step;
+  return false;
+}
+}
+const StationDiagnostics& station_diagnostics() { return diagnostics; }
+
 bool station_start(const char* ssid, const char* password) {
+  ++diagnostics.starts;
   const bool initialized = wifi_ready();
   started = false;
   ip_ready_notified = false;
@@ -110,19 +133,19 @@ bool station_start(const char* ssid, const char* password) {
   // The Arduino BSP initializes this to STATIC. That makes the supplicant
   // release radio acquisition privilege before DHCP has received its offer.
   // Keep the driver in DHCP mode and signal IP-ready only after a bound lease.
-  if (wifi_config_set_ip_mode(STA_IP_MODE_DHCP) < 0) return false;
+  if (wifi_config_set_ip_mode(STA_IP_MODE_DHCP) < 0) return start_failed("ip-mode");
   uint8_t mode = WIFI_MODE_STA_ONLY;
-  if (wifi_config_get_opmode(&mode) < 0) return false;
+  if (wifi_config_get_opmode(&mode) < 0) return start_failed("mode");
   // Preserve the setup AP while explicitly testing new station credentials.
   // Outside a trial the manager uses AP-only, with no station scan retries.
   if (mode == WIFI_MODE_AP_ONLY &&
       (wifi_config_set_opmode(WIFI_MODE_REPEATER) < 0 ||
-       !apply_setup_ap())) return false;
+       !apply_setup_ap())) return start_failed("setup-ap");
   // Disconnect the station without cycling the shared radio. In this SDK the
   // disconnect implementation explicitly handles modes 1 and 3; set_radio
   // rejects mode 3. A fresh initialization has no association to disconnect.
-  if ((initialized && wifi_connection_disconnect_ap() < 0) ||
-      !interface_request(false, true)) return false;
+  if (initialized && !disconnect_station()) return start_failed("disconnect");
+  if (!interface_request(false, true)) return start_failed("interface");
   const bool secured = password[0] != '\0';
   if (wifi_config_set_ssid(WIFI_PORT_STA,
           reinterpret_cast<uint8_t*>(const_cast<char*>(ssid)), strlen(ssid)) < 0 ||
@@ -130,8 +153,8 @@ bool station_start(const char* ssid, const char* password) {
           secured ? WIFI_AUTH_MODE_WPA2_PSK : WIFI_AUTH_MODE_OPEN,
           secured ? WIFI_ENCRYPT_TYPE_AES_ENABLED : WIFI_ENCRYPT_TYPE_WEP_DISABLED) < 0 ||
       (secured && wifi_config_set_wpa_psk_key(WIFI_PORT_STA,
-          reinterpret_cast<uint8_t*>(const_cast<char*>(password)), strlen(password)) < 0) ||
-      wifi_config_reload_setting() < 0) return false;
+          reinterpret_cast<uint8_t*>(const_cast<char*>(password)), strlen(password)) < 0)) return start_failed("credentials");
+  if (wifi_config_reload_setting() < 0) return start_failed("reload");
   started = true;
   return true;
 }
@@ -139,11 +162,13 @@ bool station_stop() {
   started = false;
   ip_ready_notified = false;
   if (!wifi_ready()) return true;
+  ++diagnostics.stops;
   uint8_t mode = WIFI_MODE_STA_ONLY;
-  if (wifi_config_get_opmode(&mode) < 0) return false;
-  const bool disconnected = mode == WIFI_MODE_AP_ONLY ||
-      wifi_connection_disconnect_ap() >= 0;
-  return interface_request(false, true) && disconnected;
+  const bool disconnected = wifi_config_get_opmode(&mode) >= 0 &&
+      (mode == WIFI_MODE_AP_ONLY || disconnect_station());
+  const bool stopped = interface_request(false, true) && disconnected;
+  if (!stopped) ++diagnostics.stop_failures;
+  return stopped;
 }
 bool station_online() {
   if (!started) return false;

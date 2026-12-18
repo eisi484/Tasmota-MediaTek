@@ -4405,7 +4405,7 @@ const char kWebCmndStatus[] PROGMEM = D_JSON_DONE "|" D_JSON_WRONG_PARAMETERS "|
 
 const char kWebCommands[] PROGMEM = "|"  // No prefix
 #ifdef TASMOTA_PLATFORM_MT7697N
-  "TcpStatus|WebStatus|"
+  "TcpStatus|WebStatus|WifiStatus|"
 #endif
   D_CMND_WEBLOG "|"
   D_CMND_WEBTIME "|"
@@ -4430,7 +4430,7 @@ const char kWebCommands[] PROGMEM = "|"  // No prefix
 
 void (* const WebCommand[])(void) PROGMEM = {
 #ifdef TASMOTA_PLATFORM_MT7697N
-  &CmndTcpStatus, &CmndWebStatus,
+  &CmndTcpStatus, &CmndWebStatus, &CmndWifiStatus,
 #endif
   &CmndWeblog,
   &CmndWebTime,
@@ -4481,6 +4481,15 @@ void CmndTcpStatus(void) {
     s.pool_used,s.pool_peak,s.pool_errors);
 #endif
 }
+void CmndWifiStatus(void) {
+  const auto& d = mt7697::station_diagnostics();
+  Response_P(PSTR("{\"WifiStatus\":{\"State\":%u,\"Error\":%u,\"LastOutage\":%u,\"Starts\":%u,"
+                  "\"StartFailures\":%u,\"FailedStep\":\"%s\",\"Stops\":%u,\"StopFailures\":%u,"
+                  "\"IdleDisconnects\":%u,\"DisconnectResult\":%d}}"),
+    unsigned(mt7697::station().state()), unsigned(mt7697::station().error()), unsigned(NativeWifiOutage.last),
+    d.starts, d.start_failures, d.failed_step, d.stops, d.stop_failures, d.idle_disconnects, d.disconnect_result);
+}
+
 void CmndWebStatus(void) {
   const auto& s=NativeWebStatistics();
   Response_P(PSTR("{\"WebStatus\":{\"Accepted\":%u,\"Completed\":%u,\"SendWaits\":%u,"

@@ -126,20 +126,21 @@ int main() {
   unsigned managers=manager_starts;
   int starts=driver.starts;
   TasmotaGlobal.power=1;
-  run(3500);
-  assert(manager_starts==managers && !TasmotaGlobal.restart_flag && driver.starts>starts+30);
+  run(800);
+  assert(manager_starts==managers && !TasmotaGlobal.restart_flag && driver.starts>starts+5);
   driver.connected=true;
   run(90);
   assert(WifiState()==WIFI_RESTART);
-  // Last resort: one hour while lit, 15 minutes while dark.
+  assert(NativeWifiOutage.last>=800 && NativeWifiOutage.last<=900);
+  // Last resort: 15 minutes while lit, 10 minutes while dark.
   driver.connected=false;
-  run(3590);
+  run(890);
   assert(!TasmotaGlobal.restart_flag);
   run(20);
   assert(TasmotaGlobal.restart_flag==2 && manager_starts==managers);
   TasmotaGlobal.restart_flag=0;TasmotaGlobal.power=0;
   driver.connected=true;run(90);driver.connected=false;
-  run(890);
+  run(590);
   assert(!TasmotaGlobal.restart_flag);
   run(20);
   assert(TasmotaGlobal.restart_flag==2 && manager_starts==managers);
@@ -155,7 +156,7 @@ int main() {
   starts=driver.starts;
   assert(NativeWifiFallbackExpired());
   assert(!manager_active && driver.starts==starts+1 && !TasmotaGlobal.restart_flag);
-  run(600);
+  run(500);
   assert(manager_starts==managers+1 && !TasmotaGlobal.restart_flag);
   driver.connected=true;run(90);
   assert(WifiState()==WIFI_RESTART);
