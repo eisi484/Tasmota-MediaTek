@@ -60,6 +60,8 @@ assert bytes(cpu.mem_read(record, 16)) == intent
 assert bytes(cpu.mem_read(symbols["mt7697_outage_record"], 64)) == outage_bytes
 boot(4)
 boot(7)  # Restart intent is consumed; an unplanned reset is not a requested one.
+call("_ZN6mt769724prepare_watchdog_restartEv")
+boot(1)  # Stalled main loop, restarted by its supervisor.
 put(0x8308003c, 1 << 15)
 boot(1)  # Real SDK watchdog-status function executes.
 put(0x8308003c, 0)

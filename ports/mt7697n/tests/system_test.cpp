@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstring>
 #include <cstdio>
+#include <initializer_list>
 extern "C" {
 #include <hal_wdt.h>
 char __FLASH_segment_start__, __FLASH_segment_end__, __exidx_end;
@@ -12,7 +13,10 @@ hal_wdt_reset_status_t hal_wdt_get_reset_status() { return status; }
 size_t xPortGetFreeHeapSize() { return 54321; }
 size_t xPortGetMinimumEverFreeHeapSize() { return 12345; }
 unsigned uxTaskGetStackHighWaterMark(void* task) { assert(!task); return 123; }
-int hal_sys_reboot(uint32_t, uint32_t) { assert(false); return -1; }
+struct Rebooted {};
+static bool disabled = false;
+hal_wdt_status_t hal_wdt_disable(uint32_t) { disabled = true; return HAL_WDT_STATUS_OK; }
+int hal_sys_reboot(uint32_t, uint32_t) { throw Rebooted(); }
 }
 int main() {
   using mt7697::ResetReason;
@@ -42,6 +46,20 @@ int main() {
   status = HAL_WDT_NONE_RESET;
   mt7697::capture_reset_reason();
   assert(mt7697::reset_reason() == ResetReason::Unknown);
+  // A stalled main loop restarts through the same whole-chip reset.
+  for (auto s : {HAL_WDT_NONE_RESET, HAL_WDT_SOFTWARE_RESET}) {
+    mt7697::prepare_watchdog_restart();
+    status = s;
+    mt7697::capture_reset_reason();
+    assert(mt7697::reset_reason() == ResetReason::Watchdog);
+    mt7697::capture_reset_reason();
+    assert(mt7697::reset_reason() != ResetReason::Watchdog); // Consumed.
+  }
+  status = HAL_WDT_NONE_RESET;
+  // An update installed by the bootloader must not be interrupted.
+  bool rebooted = false;
+  try { mt7697::restart(); } catch (const Rebooted&) { rebooted = true; }
+  assert(rebooted && disabled);
   mt7697::prepare_restart();
   mt7697_boot_record[3] ^= 1; // Torn/corrupt intent must not be accepted as warm.
   mt7697::capture_reset_reason();

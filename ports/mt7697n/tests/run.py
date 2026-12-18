@@ -128,6 +128,11 @@ if __name__ == "__main__":
                     "-I" + str(HERE / "system_fakes"), str(HERE / "system_test.cpp"),
                     str(PORT / "platform/system.cpp"), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
+    executable = output / "watchdog.exe"
+    subprocess.run([options.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    "-I" + str(HERE / "system_fakes"), str(HERE / "watchdog_test.cpp"),
+                    str(PORT / "platform/watchdog.cpp"), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)
     executable = output / "power-on.exe"
     subprocess.run([options.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                     "-I" + str(output), str(HERE / "power_on_test.cpp"),

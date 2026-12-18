@@ -10,6 +10,7 @@ enum class ResetReason : uint8_t {
 };
 void capture_reset_reason();
 void prepare_restart();
+void prepare_watchdog_restart();  // Reported as Watchdog after the reset.
 ResetReason reset_reason();
 const char* reset_reason_text();
 uint32_t free_heap();

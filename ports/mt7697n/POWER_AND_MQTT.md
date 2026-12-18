@@ -107,6 +107,16 @@ The light stays as it is during an outage. Reconnection escalates:
 3. As a last resort the lamp restarts after 10 minutes offline while the light is off, or
    after 15 minutes while it is on. With `SetOption0 1` the power state is restored.
 
+While offline the lamp asks the radio processor every 20 seconds whether it still answers.
+After two missed answers no other radio command is sent, because the SDK can block on them
+forever. The lamp then restarts one minute into the outage, or after five minutes if it was
+never online since boot. A router that is merely switched off does not cause this restart.
+
+Independently, a supervisor restarts the lamp when the main loop stops for 60 seconds, and
+the 30-second hardware watchdog covers a stopped scheduler. Both report the restart reason
+`Watchdog`. The hardware watchdog is switched off before every planned restart, so it cannot
+interrupt the bootloader while it installs an update.
+
 If the lamp was online since boot, its credentials are known to work and the setup AP does
 not open. Otherwise the setup AP opens once after about three minutes; its three-minute
 timeout returns to the saved network without a restart. A setup AP opened on request still
@@ -118,6 +128,9 @@ was active at the end (0 wait, 1 reload, 2 radio, 3 reconnect), the tries per st
 SDK results. `Recovered` ended without a restart. `Restarted` ended with the last-resort
 restart; it is kept in 64 bytes of retained SRAM at 0x2003FFB0 until power is removed.
 
-On a Ceiling 3 the last-resort restart has been observed to restore the connection after
-the router had rejected the lamp. Disconnecting and starting the station again did not
-restore it. The other steps have not been validated on hardware yet.
+`Unanswered` counts missed answers of the radio processor.
+
+On a Ceiling 3, rejecting the lamp at the router for about a minute made the radio stop
+reporting events. None of the steps above restored it, and one attempt blocked the main loop
+until power was removed. A restart restored the connection. Losing the link without being
+rejected recovered with a settings reload within about ten seconds.

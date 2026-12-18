@@ -22,6 +22,9 @@ struct StationDiagnostics {
 const StationDiagnostics& station_diagnostics();
 // DHCP/static DNS server in network byte order, 0 when unset.
 uint32_t station_dns_server(uint8_t index);
+// Ask the radio processor. After a router rejected the lamp it has been seen to
+// stop answering; only a restart recovers it. Blocks up to five seconds then.
+bool station_responsive();
 class SdkNetworkDriver final : public NetworkDriver {
  public:
   bool start(const char* ssid, const char* password) override;

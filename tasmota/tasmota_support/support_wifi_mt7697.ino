@@ -12,12 +12,17 @@
 const uint32_t NATIVE_WIFI_AP_DELAY = 180;         // Setup AP, only if this boot was never online
 const uint32_t NATIVE_WIFI_RESTART_DARK = 600;     // Last resort while the lamp is off
 const uint32_t NATIVE_WIFI_RESTART_LIT = 900;      // Last resort while the lamp is on
+const uint32_t NATIVE_WIFI_PROBE = 20;             // Ask the radio processor this often while offline
+const uint32_t NATIVE_WIFI_RESTART_DEAD = 60;      // It does not answer, after having been online
+const uint32_t NATIVE_WIFI_RESTART_DEAD_BOOT = 300;  // Same, but never online since boot
 
 struct {
   uint32_t since = 0;            // UpTime() when last online, or boot
   bool was_online = false;       // Credentials are known to work
   bool ap_tried = false;
   bool ap_active = false;        // The setup AP was opened automatically
+  uint32_t probed = 0;           // Outage second of the last probe
+  uint32_t unanswered = 0;       // Consecutive unanswered probes
   bool connect_pending = false;  // Connect once a failed station stop recovers
   mt7697::OutageRecord last;     // Last outage that ended without a restart
 } NativeWifiOutage;
@@ -124,7 +129,33 @@ mt7697::OutageRecord NativeWifiOutageSnapshot(uint32_t duration) {
   record.failures = d.failures.load();
   record.failure_code = d.failure_code.load();
   record.step = static_cast<uint32_t>(mt7697::station().step());
+  record.unresponsive = NativeWifiOutage.unanswered;
   return record;
+}
+
+void NativeWifiRestart(uint32_t outage) {
+  AddLog(LOG_LEVEL_INFO, PSTR("WIF: Offline for %u s, restarting"), static_cast<unsigned>(outage));
+  mt7697::save_outage(NativeWifiOutageSnapshot(outage));
+  TasmotaGlobal.restart_flag = 2;
+}
+
+// True while the radio processor is considered dead. Further SDK calls could
+// then block the main task for good, so nothing else is attempted.
+bool NativeWifiRadioDead(void) {
+  if (mt7697::station().state() == mt7697::NetworkState::Disabled ||
+      mt7697::station().state() == mt7697::NetworkState::Online) { return false; }
+  const uint32_t outage = UpTime() - NativeWifiOutage.since;
+  if (outage >= NativeWifiOutage.probed + NATIVE_WIFI_PROBE) {
+    NativeWifiOutage.probed = outage;
+    if (mt7697::station_responsive()) { NativeWifiOutage.unanswered = 0; }
+    else { NativeWifiOutage.unanswered++; }
+  }
+  if (NativeWifiOutage.unanswered < 2) { return false; }
+  if (!TasmotaGlobal.restart_flag &&
+      outage >= (NativeWifiOutage.was_online ? NATIVE_WIFI_RESTART_DEAD : NATIVE_WIFI_RESTART_DEAD_BOOT)) {
+    NativeWifiRestart(outage);
+  }
+  return true;
 }
 
 void NativeWifiCheckOutage(bool online) {
@@ -132,6 +163,8 @@ void NativeWifiCheckOutage(bool online) {
     const uint32_t finished = UpTime() - NativeWifiOutage.since;
     if (finished > 5) { NativeWifiOutage.last = NativeWifiOutageSnapshot(finished); }  // Checked about once per second
     NativeWifiOutage.since = UpTime();
+    NativeWifiOutage.probed = 0;
+    NativeWifiOutage.unanswered = 0;
     NativeWifiOutage.was_online = true;
     return;
   }
@@ -148,9 +181,7 @@ void NativeWifiCheckOutage(bool online) {
 #endif
   if (!TasmotaGlobal.restart_flag &&
       outage >= (TasmotaGlobal.power ? NATIVE_WIFI_RESTART_LIT : NATIVE_WIFI_RESTART_DARK)) {
-    AddLog(LOG_LEVEL_INFO, PSTR("WIF: Offline for %u s, restarting"), static_cast<unsigned>(outage));
-    mt7697::save_outage(NativeWifiOutageSnapshot(outage));
-    TasmotaGlobal.restart_flag = 2;
+    NativeWifiRestart(outage);
   }
 }
 
@@ -162,6 +193,7 @@ void WifiCheckIp(void) {
     return;
   }
 #endif
+  if (NativeWifiRadioDead()) { return; }
   mt7697::station().poll(millis());
   if (NativeWifiOutage.connect_pending &&
       mt7697::station().state() == mt7697::NetworkState::Disabled) {

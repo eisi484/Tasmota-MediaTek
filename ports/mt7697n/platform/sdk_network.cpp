@@ -213,6 +213,10 @@ bool station_online() {
   }
   return true;
 }
+bool station_responsive() {
+  uint8_t mode = 0;
+  return !wifi_ready() || wifi_config_get_opmode(&mode) >= 0;
+}
 uint32_t station_dns_server(uint8_t index) {
   if (index >= DNS_MAX_SERVERS) return 0;
   const ip_addr_t server = dns_getserver(index);
