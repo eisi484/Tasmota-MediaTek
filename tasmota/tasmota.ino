@@ -46,6 +46,7 @@
 #include "platform/system.h"
 #ifdef USE_WEBSERVER
 #include <platform/native_webserver.h>
+#include <platform/outage_record.h>
 #endif
 extern "C" {
 #include <wifi_api.h>

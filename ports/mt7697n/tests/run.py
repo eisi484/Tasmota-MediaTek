@@ -147,7 +147,8 @@ if __name__ == "__main__":
         "banked-settings": [HERE / "banked_settings_test.cpp", PORT / "platform/settings.cpp",
                             PORT / "platform/banked_settings.cpp"],
         "core-settings": [HERE / "core_settings_test.cpp"],
-        "core-network": [HERE / "core_network_test.cpp", PORT / "platform/network.cpp"],
+        "core-network": [HERE / "core_network_test.cpp", PORT / "platform/network.cpp",
+                         PORT / "platform/outage_record.cpp"],
     }
     for name, sources in cases.items():
         executable = output / (name + ".exe")

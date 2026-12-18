@@ -62,7 +62,7 @@ for variant, defines in (("", []), ("-ceiling3", ["-DMT7697_LAMP_CEILING3"]),
         entry = image.header["e_entry"]
     cpu.reg_write(UC_ARM_REG_C1_C0_2, 0xf00000)
     cpu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
-    cpu.reg_write(UC_ARM_REG_SP, 0x2003fff0)
+    cpu.reg_write(UC_ARM_REG_SP, 0x2003ffb0)
     cpu.reg_write(UC_ARM_REG_LR, 0x100ffff1)
     cpu.emu_start(entry | 1, 0x100ffff0, count=5000000)
     result = cpu.reg_read(UC_ARM_REG_R0)
