@@ -43,6 +43,12 @@ int main() {
   mt7697::watchdog_restart_within(10000);
   try { entry(nullptr); } catch (const Stop&) { stopped = true; }
   assert(stopped && prepared == 2 && passes == 10);
+  // A cancelled deadline no longer applies.
+  passes = feeds = 0; beats_left = 100; stopped = false;
+  mt7697::watchdog_beat();
+  mt7697::watchdog_restart_cancel();
+  try { entry(nullptr); } catch (const Stop&) { stopped = true; }
+  assert(stopped && passes >= 159 && passes <= 161);
   assert(!mt7697::loop_stalled(59999, 0) && mt7697::loop_stalled(60000, 0));
   puts("Watchdog tests passed: supervision, stall limit, wraparound, failed task creation");
 }

@@ -4,6 +4,8 @@
 #include <cstring>
 #include <string>
 #include "../platform/sdk_network.h"
+#include "../platform/system.h"
+#include "../platform/watchdog.h"
 #include <LWiFi.h>
 static netif iface{};
 static bool initialized=false, tcpip=false, missing=false;
@@ -25,7 +27,10 @@ void delay(uint32_t ms) {delayed=ms;}
 extern "C" {
 const ip_addr_t zero_ip{};
 ip_addr_t dns_getserver(uint8_t numdns) { return ip_addr_t{numdns == 0 ? 0x01B2A8C0u : 0u}; }
-void init_global_connsys() { initialized=true; }
+uint32_t clock_ms=100;
+int limits=0,cancels=0;
+mt7697::ResetReason reason=mt7697::ResetReason::Software;
+void init_global_connsys() { initialized=true;clock_ms+=2500; }
 bool wifi_ready() { return initialized; }
 int wifi_config_set_ip_mode(uint8_t mode) {
   assert(mode==STA_IP_MODE_DHCP);
@@ -75,11 +80,22 @@ int tcpip_callback(void(*f)(void*),void* p) {
   tcpip=true;f(p);tcpip=false;return 0;
 }
 }
+uint32_t millis() {return clock_ms;}
+namespace mt7697 {
+ResetReason reset_reason() {return reason;}
+void watchdog_restart_within(uint32_t ms) {assert(ms==15000 && !initialized);++limits;}
+void watchdog_restart_cancel() {assert(initialized);++cancels;}
+}
 int main() {
   using namespace mt7697;
   assert(station_stop()); // no radio call before initialization
   assert(sequence.empty());
   assert(station_start("router","password"));assert(sequence=="ISAKR");
+  // Only the first radio start is limited, and never after a watchdog restart.
+  assert(limits==1 && cancels==1 && station_diagnostics().init_ms==2500);
+  radio_begin();assert(limits==1);
+  initialized=false;reason=ResetReason::Watchdog;radio_begin();
+  assert(initialized && limits==1 && cancels==1);
   assert(!station_online() && dhcp_calls==0);
   assert(ready_calls==0);
   link_status=1;assert(!station_online() && dhcp_calls==1);

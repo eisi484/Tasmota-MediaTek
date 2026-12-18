@@ -36,6 +36,7 @@ void watchdog_restart_within(uint32_t ms) {
   restart_at.store(now_ms() + ms);
   restart_due.store(true);
 }
+void watchdog_restart_cancel() { restart_due.store(false); }
 bool watchdog_begin() {
   if (running) return true;
   watchdog_beat();

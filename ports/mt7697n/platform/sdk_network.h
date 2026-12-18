@@ -4,6 +4,9 @@
 #include <atomic>
 
 namespace mt7697 {
+// Initialize the radio. The BSP waits for it without a limit, and after a radio
+// failure the first restart can leave it unavailable; restart early once then.
+void radio_begin();
 bool station_start(const char* ssid, const char* password);
 bool station_stop();
 bool station_online();
@@ -12,6 +15,7 @@ bool station_recover(RecoveryStep step, const char* ssid, const char* password);
 void station_failure_event(uint32_t code);
 // Counters since boot, for WifiStatus. Failures of an outage stay readable after it.
 struct StationDiagnostics {
+  unsigned init_ms = 0;              // Duration of the radio initialization
   unsigned starts = 0, start_failures = 0, stops = 0, stop_failures = 0;
   unsigned idle_disconnects = 0;     // Disconnect rejected without an association
   int disconnect_result = 0;         // Last negative disconnect result

@@ -129,7 +129,10 @@ was active at the end (0 wait, 1 reload, 2 radio, 3 reconnect), the tries per st
 SDK results. `Recovered` ended without a restart. `Restarted` ended with the last-resort
 restart; it is kept in 64 bytes of retained SRAM at 0x2003FFB0 until power is removed.
 
-`Unanswered` counts missed answers of the radio processor.
+`Unanswered` counts missed answers of the radio processor. `RadioInit` is the time in
+milliseconds that the radio needed to start. If it takes longer than 15 seconds the lamp
+restarts once more; after that the regular 60-second limit applies. This second restart was
+needed on a Ceiling 3 after the radio had stopped answering.
 
 On a Ceiling 3, rejecting the lamp at the router for about a minute made the radio stop
 reporting events. None of the steps above restored it, and one attempt blocked the main loop
