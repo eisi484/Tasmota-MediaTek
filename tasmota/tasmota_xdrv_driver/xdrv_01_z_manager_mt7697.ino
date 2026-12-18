@@ -180,7 +180,8 @@ void NativeWifiManagerPoll() {
   if (!native_manager_active) return;
   if (uint32_t(millis()-native_manager_tick)>=1000) {
     native_manager_tick=millis();
-    if (Wifi.config_counter && --Wifi.config_counter==0) TasmotaGlobal.restart_flag=2;
+    if (Wifi.config_counter && --Wifi.config_counter==0 && !NativeWifiFallbackExpired())
+      TasmotaGlobal.restart_flag=2;
   }
 }
 #endif

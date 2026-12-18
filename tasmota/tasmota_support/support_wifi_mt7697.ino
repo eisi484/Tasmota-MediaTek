@@ -7,6 +7,19 @@
 #include <utility/wl_definitions.h>
 #include <platform/sdk_network.h>
 
+// Outage policy in seconds. Station attempts continue throughout.
+const uint32_t NATIVE_WIFI_AP_DELAY = 180;         // Setup AP, only if this boot was never online
+const uint32_t NATIVE_WIFI_RESTART_DARK = 900;     // Last resort while the lamp is off
+const uint32_t NATIVE_WIFI_RESTART_LIT = 3600;     // Last resort while the lamp is on
+
+struct {
+  uint32_t since = 0;            // UpTime() when last online, or boot
+  bool was_online = false;       // Credentials are known to work
+  bool ap_tried = false;
+  bool ap_active = false;        // The setup AP was opened automatically
+  bool connect_pending = false;  // Connect once a failed station stop recovers
+} NativeWifiOutage;
+
 void WifiSetState(uint8_t state) {
   if (state == TasmotaGlobal.global_state.wifi_down) {
     if (state) {
@@ -36,12 +49,18 @@ void WifiShutdown(bool option) {
   WifiSetState(0);  // Faulted or disabled networking cannot service MQTT.
 }
 
-void WifiDisable(void) { WifiShutdown(false); }
+void WifiDisable(void) {
+  NativeWifiOutage.connect_pending = false;
+  NativeWifiOutage.ap_active = false;
+  NativeWifiOutage.since = UpTime();
+  WifiShutdown(false);
+}
 
 void WifiConnect(void) {
   WifiShutdown(false);
   if (!Settings->flag4.network_wifi) { return; }
-  if (mt7697::station().state() == mt7697::NetworkState::Fault) { return; }
+  NativeWifiOutage.connect_pending = mt7697::station().state() == mt7697::NetworkState::Fault;
+  if (NativeWifiOutage.connect_pending) { return; }
   if (Settings->sta_active >= MAX_SSIDS || Settings->ipv4_address[0] != 0) {
     AddLog(LOG_LEVEL_ERROR, PSTR("WIF: Native station requires a valid SSID slot and DHCP"));
     return;
@@ -69,23 +88,64 @@ void WifiConnect(void) {
   }
 }
 
+#ifdef USE_WEBSERVER
+// Called when the setup AP times out. An automatically opened AP returns to the
+// saved network; one opened on request keeps Tasmota's restart (returns false).
+bool NativeWifiFallbackExpired(void) {
+  if (!NativeWifiOutage.ap_active) { return false; }
+  NativeWifiOutage.ap_active = false;
+  WifiConnect();
+  return true;
+}
+
+void NativeWifiFallbackBegin(void) {
+  NativeWifiOutage.ap_tried = true;
+  WifiShutdown(false);
+  if (mt7697::station().state() == mt7697::NetworkState::Disabled) {
+    WifiManagerBegin(false);
+    NativeWifiOutage.ap_active = NativeWifiManagerActive();
+  }
+  if (!NativeWifiOutage.ap_active) { WifiConnect(); }
+}
+#endif
+
+void NativeWifiCheckOutage(bool online) {
+  if (online) {
+    NativeWifiOutage.since = UpTime();
+    NativeWifiOutage.was_online = true;
+    return;
+  }
+  const mt7697::NetworkState state = mt7697::station().state();
+  if (state == mt7697::NetworkState::Disabled) { return; }  // Not configured
+  const uint32_t outage = UpTime() - NativeWifiOutage.since;
+#ifdef USE_WEBSERVER
+  // A station that never connected may have wrong credentials.
+  if (!NativeWifiOutage.was_online && !NativeWifiOutage.ap_tried &&
+      outage >= NATIVE_WIFI_AP_DELAY && state == mt7697::NetworkState::RetryWait) {
+    NativeWifiFallbackBegin();
+    return;
+  }
+#endif
+  if (!TasmotaGlobal.restart_flag &&
+      outage >= (TasmotaGlobal.power ? NATIVE_WIFI_RESTART_LIT : NATIVE_WIFI_RESTART_DARK)) {
+    AddLog(LOG_LEVEL_INFO, PSTR("WIF: Offline for %u s, restarting"), static_cast<unsigned>(outage));
+    TasmotaGlobal.restart_flag = 2;
+  }
+}
+
 void WifiCheckIp(void) {
 #ifdef USE_WEBSERVER
   if (NativeWifiManagerActive()) {
+    if (!NativeWifiOutage.ap_active) { NativeWifiOutage.since = UpTime(); }
     WifiSetState(WifiHasIP() ? 1 : 0);
     return;
   }
 #endif
   mt7697::station().poll(millis());
-#ifdef USE_WEBSERVER
-  if (mt7697::station().state() == mt7697::NetworkState::RetryWait &&
-      mt7697::station().error() != mt7697::NetworkError::None) {
-    // A saved station that cannot connect must not strand setup users.
-    WifiShutdown(false);
-    if (mt7697::station().state() == mt7697::NetworkState::Disabled) WifiManagerBegin(false);
-    return;
+  if (NativeWifiOutage.connect_pending &&
+      mt7697::station().state() == mt7697::NetworkState::Disabled) {
+    WifiConnect();
   }
-#endif
   const bool online = mt7697::station().state() == mt7697::NetworkState::Online;
   if (online && Wifi.status != WL_CONNECTED) {
     // Mirror the DHCP lease like the ESP core does, for Status 5 and the info page.
@@ -96,6 +156,7 @@ void WifiCheckIp(void) {
   }
   Wifi.status = online ? WL_CONNECTED : WL_DISCONNECTED;
   WifiSetState(online ? 1 : 0);
+  NativeWifiCheckOutage(online);
 }
 
 void WifiCheck(uint8_t param) {
@@ -109,6 +170,7 @@ void WifiCheck(uint8_t param) {
       WifiShutdown(false);
       WifiManagerBegin(param == WIFI_MANAGER_RESET_ONLY);
     }
+    NativeWifiOutage.ap_active = false;  // Requested by the user
     NativeWifiManagerPoll();
     WifiCheckIp();
     return;

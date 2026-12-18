@@ -20,11 +20,13 @@ bool Network::begin(const char* ssid, const char* password, uint32_t now) {
   memcpy(ssid_, ssid, ssid_size + 1);
   memcpy(password_, password, password_size + 1);
   retry_ms_ = 5000;
+  wanted_ = true;
   start(now);
   return state_ == NetworkState::Connecting;
 }
 
 bool Network::stop() {
+  wanted_ = false;
   if (state_ != NetworkState::Disabled && !driver_.stop()) {
     state_ = NetworkState::Fault;
     error_ = NetworkError::StopFailed;
@@ -41,8 +43,7 @@ void Network::start(uint32_t now) {
   if (!driver_.start(ssid_, password_)) {
     // Failed configuration may have partially started the driver.
     if (!driver_.stop()) {
-      state_ = NetworkState::Fault;
-      error_ = NetworkError::StopFailed;
+      fault(now);
       return;
     }
     retry(now, NetworkError::StartFailed);
@@ -59,11 +60,37 @@ void Network::retry(uint32_t now, NetworkError error) {
   error_ = error;
 }
 
+void Network::fault(uint32_t now) {
+  state_ = NetworkState::Fault;
+  error_ = NetworkError::StopFailed;
+  since_ = now;
+}
+
+void Network::backoff() {
+  retry_ms_ = retry_ms_ >= 30000 ? 60000 : retry_ms_ * 2;
+}
+
 void Network::poll(uint32_t now) {
-  if (state_ == NetworkState::Disabled || state_ == NetworkState::Fault) { return; }
+  if (state_ == NetworkState::Disabled) { return; }
+  if (state_ == NetworkState::Fault) {
+    // Never start over a driver that has not stopped; retry the stop instead.
+    if (static_cast<uint32_t>(now - since_) < retry_ms_) { return; }
+    backoff();
+    if (!driver_.stop()) {
+      since_ = now;
+    } else if (wanted_) {
+      start(now);
+    } else {
+      state_ = NetworkState::Disabled;
+      error_ = NetworkError::None;
+      memset(ssid_, 0, sizeof(ssid_));
+      memset(password_, 0, sizeof(password_));
+    }
+    return;
+  }
   if (state_ == NetworkState::RetryWait) {
     if (static_cast<uint32_t>(now - since_) >= retry_ms_) {
-      retry_ms_ = retry_ms_ >= 30000 ? 60000 : retry_ms_ * 2;
+      backoff();
       start(now);
     }
     return;
@@ -78,8 +105,7 @@ void Network::poll(uint32_t now) {
                         static_cast<uint32_t>(now - since_) >= 30000;
   if (state_ == NetworkState::Online || timed_out) {
     if (!driver_.stop()) {
-      state_ = NetworkState::Fault;
-      error_ = NetworkError::StopFailed;
+      fault(now);
       return;
     }
     retry(now, timed_out ? NetworkError::TimedOut : NetworkError::None);

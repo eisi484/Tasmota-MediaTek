@@ -17,6 +17,8 @@ TSettings* Settings = &settings;
 struct {
   struct { bool wifi_down = true, network_down = true; } global_state;
   struct { bool wifi_connected = false, wifi_disconnected = false; } rules_flag;
+  uint32_t power = 0;
+  uint8_t restart_flag = 0;
 } TasmotaGlobal;
 struct { uint16_t link_count = 0; uint32_t downtime = 0, last_event = 0; uint8_t status = 0; } Wifi;
 uint32_t now = 0;
@@ -49,7 +51,8 @@ void NativeWifiManagerStop() {manager_active=false;}
 bool NativeWifiManagerActive() {return manager_active;}
 void NativeWifiManagerPoll() {}
 bool NativeWifiRegisterFailureHandler() {return true;}
-void WifiManagerBegin(bool) {manager_active=true;++manager_starts;}
+bool manager_fails=false;
+void WifiManagerBegin(bool) {manager_active=!manager_fails;++manager_starts;}
 bool WifiHasIP() {return driver.connected;}
 struct {
   uint32_t gateway = 0x01B2A8C0, mask = 0x00FFFFFF;
@@ -116,16 +119,79 @@ int main() {
   assert(TasmotaGlobal.global_state.network_down);
   Settings->flag4.network_wifi = true;
   WifiEnable();
-  const unsigned previous_managers=manager_starts;
-  now+=30000;
-  WifiCheck(WIFI_RETRY);
-  assert(manager_active && manager_starts==previous_managers+1);
+  // Known-good credentials: an outage only retries, without setup AP or restart.
+  const auto run=[](uint32_t seconds) {
+    while (seconds--) { now+=1000; WifiCheck(WIFI_RESTART); }
+  };
+  unsigned managers=manager_starts;
+  int starts=driver.starts;
+  TasmotaGlobal.power=1;
+  run(3500);
+  assert(manager_starts==managers && !TasmotaGlobal.restart_flag && driver.starts>starts+30);
+  driver.connected=true;
+  run(90);
+  assert(WifiState()==WIFI_RESTART);
+  // Last resort: one hour while lit, 15 minutes while dark.
+  driver.connected=false;
+  run(3590);
+  assert(!TasmotaGlobal.restart_flag);
+  run(20);
+  assert(TasmotaGlobal.restart_flag==2 && manager_starts==managers);
+  TasmotaGlobal.restart_flag=0;TasmotaGlobal.power=0;
+  driver.connected=true;run(90);driver.connected=false;
+  run(890);
+  assert(!TasmotaGlobal.restart_flag);
+  run(20);
+  assert(TasmotaGlobal.restart_flag==2 && manager_starts==managers);
+  TasmotaGlobal.restart_flag=0;
+  // Never online since boot: the setup AP opens once, then the station resumes.
+  TasmotaGlobal.power=1;
+  NativeWifiOutage={};NativeWifiOutage.since=UpTime();
+  run(175);
+  assert(!manager_active);
+  run(90);
+  assert(manager_active && manager_starts==managers+1);
   assert(mt7697::station().state()==mt7697::NetworkState::Disabled);
-  WifiEnable();
+  starts=driver.starts;
+  assert(NativeWifiFallbackExpired());
+  assert(!manager_active && driver.starts==starts+1 && !TasmotaGlobal.restart_flag);
+  run(600);
+  assert(manager_starts==managers+1 && !TasmotaGlobal.restart_flag);
+  driver.connected=true;run(90);
+  assert(WifiState()==WIFI_RESTART);
+  // If the setup AP fails to start, the station continues.
+  driver.connected=false;manager_fails=true;
+  NativeWifiOutage={};NativeWifiOutage.since=UpTime();
+  run(300);
+  assert(!manager_active && manager_starts==managers+2);
+  assert(mt7697::station().state()!=mt7697::NetworkState::Disabled);
+  manager_fails=false;
+  // A setup AP opened by the user keeps the restart on timeout.
+  WifiCheck(WIFI_MANAGER);
+  assert(manager_active && !NativeWifiFallbackExpired());
+  run(2000);
+  assert(!TasmotaGlobal.restart_flag);
+  // A failed stop while reconnecting recovers by itself.
+  driver.stops_ok=false;
+  WifiConnect();
+  manager_active=false;
+  driver.stops_ok=true;
+  run(90);
+  assert(mt7697::station().state()!=mt7697::NetworkState::Fault);
+  WifiConnect();
+  driver.stops_ok=false;
+  WifiConnect();
+  assert(mt7697::station().state()==mt7697::NetworkState::Fault);
+  run(70);
+  assert(mt7697::station().state()==mt7697::NetworkState::Fault);
+  driver.stops_ok=true;
+  starts=driver.starts;
+  run(90);
+  assert(driver.starts>starts && mt7697::station().state()!=mt7697::NetworkState::Fault);
   driver.stops_ok = false;
   WifiDisable();
   assert(mt7697::station().state() == mt7697::NetworkState::Fault);
   assert(WifiState() == -1);
   assert(WifiGetRssiAsQuality(-101) == 0 && WifiGetRssiAsQuality(-75) == 50);
-  puts("Core network tests passed: native lifecycle, Tasmota flags/events, downtime, DHCP lease mirror, unsupported settings and stop failure.");
+  puts("Core network tests passed: native lifecycle, Tasmota flags/events, downtime, DHCP lease mirror, outage policy, unsupported settings and stop failure.");
 }

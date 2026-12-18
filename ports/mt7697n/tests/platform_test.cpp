@@ -89,8 +89,34 @@ int main() {
   assert(network.state() == NetworkState::Fault);
   assert(network.error() == NetworkError::StopFailed);
   network.poll(999999);
-  assert(driver.starts == attempts + 1);
+  assert(driver.starts == attempts + 1 && network.state() == NetworkState::Fault);
+  // An intentional stop that succeeds later ends disabled, without a start.
   driver.stops_ok = true;
+  network.poll(1999999);
+  assert(driver.starts == attempts + 1 && network.state() == NetworkState::Disabled);
+  assert(network.stop());
+
+  // A stop failure during an outage is retried with backoff, then reconnects.
+  driver.starts_ok = true;
+  driver.connected = false;
+  assert(network.begin("ssid", "password", 0));
+  attempts = driver.starts;
+  driver.stops_ok = false;
+  network.poll(30000);
+  assert(network.state() == NetworkState::Fault && network.error() == NetworkError::StopFailed);
+  int stops = driver.stops;
+  network.poll(34999);
+  assert(driver.stops == stops);
+  network.poll(35000);
+  assert(driver.stops == stops + 1 && network.state() == NetworkState::Fault);
+  network.poll(44999);
+  assert(driver.stops == stops + 1);
+  driver.stops_ok = true;
+  network.poll(45000);
+  assert(driver.starts == attempts + 1 && network.state() == NetworkState::Connecting);
+  driver.connected = true;
+  network.poll(45001);
+  assert(network.state() == NetworkState::Online);
   assert(network.stop());
 
   FakeStorage storage;
