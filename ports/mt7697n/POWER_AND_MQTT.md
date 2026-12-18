@@ -36,8 +36,8 @@ remained off. Fully discharged cold-boot validation is still pending.
 
 MQTT is the standard Tasmota client and command dispatcher over plain TCP.
 Configure MqttHost, MqttPort, MqttUser/MqttPassword if required, and SetOption3 1.
-This build does not include MQTT TLS, rules, or Home Assistant discovery.
-Manual MQTT light configuration can use the normal topics.
+This build does not include MQTT TLS or rules. Home Assistant discovery is
+described below; manual MQTT light configuration can use the normal topics.
 
 With default FullTopic and Topic `ylxd01yl`:
 

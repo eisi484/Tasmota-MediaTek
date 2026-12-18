@@ -53,7 +53,7 @@ def main():
     parser.add_argument("--lamp", choices=["ylxd01yl", "ceiling3", "ceiling4"], default="ylxd01yl",
                         help="Daylight calibration table: YLXD01YL (stock 1.5.9_0189), "
                              "Yeelight Ceiling 3 (stock 2.0.2_0048) or Ceiling 4 (stock 2.0.2_0056, "
-                             "10%% floor, 20 kHz night LED, ambient RGB outputs held off)")
+                             "10%% floor, 20 kHz night LED, ambient RGB light)")
     parser.add_argument("--layout", choices=["sdk", "lamp"], default="sdk")
     parser.add_argument("--compiler", choices=["legacy", "gcc10", "gcc13", "gcc13-sdk-runtime"],
                         default="legacy", help="Experimental compiler/runtime selection.")

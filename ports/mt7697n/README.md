@@ -5,6 +5,24 @@ setup, application OTA, CCT/night PWM and a paired BLE remote. This guide descri
 the current build; it supersedes the early serial/network probe instructions.
 See the [project overview](../../README.md) for tested features and limitations.
 
+## Linux x86_64 application build
+
+Prerequisites: Python 3.12 or newer, Git and g++. From the repository root:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r ports/mt7697n/tests/requirements-arm.txt
+.venv/bin/python ports/mt7697n/bootstrap.py --modern
+.venv/bin/python ports/mt7697n/tests/run.py --cxx g++
+.venv/bin/python ports/mt7697n/build.py --application --compiler gcc13-sdk-runtime --lamp ceiling3
+```
+
+`--lamp` selects `ceiling3`, `ceiling4` or `ylxd01yl` (default); use the one that
+matches the lamp. `--config-override` compiles in the gitignored
+`tasmota/user_config_override.h`, for example with Wi-Fi credentials. Never share
+a firmware built that way. The notes below apply to both hosts; use
+`.venv/bin/python` instead of `.venv/Scripts/python.exe` on Linux.
+
 ## Windows x64 application build
 
 Prerequisites: Python 3.12 or newer, Git, and a host C++17 compiler for tests
@@ -54,7 +72,7 @@ SDK-only setup supplies real SDK headers used by the tests without downloading
 Windows compilers. The GitHub workflow runs these host checks with read-only
 repository permissions and does not create releases or upload firmware.
 
-The full Windows application build also executes linked SDK layout/ABI,
+The full application build also executes linked SDK layout/ABI,
 diagnostics, OTA activation and retained-SRAM startup checks. After building:
 
 ```sh
@@ -87,4 +105,4 @@ Older `build.py` serial/network/dependency/platform targets remain development
 probes. The default compiler selection is legacy GCC for those probes; the
 application command must explicitly select `gcc13-sdk-runtime`. The historical
 `--layout lamp` probe is not the deployed layout and must not be flashed as an
-application installer. Full Linux/macOS cross-build support is not implemented.
+application installer. macOS builds are not supported.
