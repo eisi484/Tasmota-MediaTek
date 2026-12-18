@@ -99,7 +99,8 @@ this fix every reply was discarded and the clock stayed at 1970.
 
 ## Wi-Fi outages
 
-The light stays as it is during an outage. Reconnection escalates:
+The light stays as it is during an outage; a restart switches it off for about a second.
+Reconnection escalates:
 
 1. For two minutes the SDK reconnects on its own, undisturbed.
 2. Then one step per minute, repeating: reload the Wi-Fi settings, switch the radio off
@@ -111,7 +112,9 @@ While offline the lamp asks the radio processor every 20 seconds whether it stil
 After two missed answers no other radio command is sent, because the SDK can block on them
 forever. The lamp then restarts one minute into the outage, or after five minutes if it was
 never online since boot. If that restart blocks, the supervisor completes it after ten
-seconds and the reason reads `Watchdog`. A router that is merely switched off does not cause this restart.
+seconds and the reason reads `Watchdog`. If the radio still answers, for example while the
+router is only switched off, this quick restart is not used; that case has not been tested
+on hardware yet.
 
 Independently, a supervisor restarts the lamp when the main loop stops for 60 seconds, and
 the 30-second hardware watchdog covers a stopped scheduler. Both report the restart reason
