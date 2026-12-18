@@ -28,6 +28,8 @@ class Network {
  private:
   void start(uint32_t now);
   void retry(uint32_t now, NetworkError error);
+  void fault(uint32_t now);
+  void backoff();
   NetworkDriver& driver_;
   NetworkState state_ = NetworkState::Disabled;
   NetworkError error_ = NetworkError::None;
@@ -35,6 +37,7 @@ class Network {
   char password_[64] = {};
   uint32_t since_ = 0;
   uint32_t retry_ms_ = 5000;
+  bool wanted_ = false;  // Restart the station once a failed stop succeeds.
 };
 Network& station();  // Single native station owned by Tasmota's main task.
 }  // namespace mt7697

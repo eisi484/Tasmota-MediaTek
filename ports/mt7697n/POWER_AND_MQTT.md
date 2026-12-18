@@ -96,3 +96,20 @@ discovery message.
 The LinkIt BSP `WiFiUDP::remotePort()` returns `sin_port` in network byte order. The NTP
 client converts it (`NativeUdpPortFromWire`) before checking for source port 123; before
 this fix every reply was discarded and the clock stayed at 1970.
+
+## Wi-Fi outages
+
+The station keeps retrying for the whole outage, with pauses of up to 60 seconds;
+the light stays as it is. A radio stop that fails is retried the same way instead of
+leaving the station in a fault state until the next power cycle.
+
+- If the lamp was online since boot, its credentials are known to work and the setup AP
+  does not open.
+- If it was never online since boot, the setup AP opens once after about three minutes.
+  Its three-minute timeout returns to the saved network without a restart. A setup AP
+  opened on request still ends with a restart.
+- As a last resort the lamp restarts after 15 minutes offline while the light is off, or
+  after 60 minutes while it is on. With `SetOption0 1` the power state is restored.
+
+These times are constants in `support_wifi_mt7697.ino`. The policy is covered by host tests
+with a simulated radio; it has not been validated on hardware yet.
