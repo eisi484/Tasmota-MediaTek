@@ -7,6 +7,7 @@
 #include <utility/wl_definitions.h>
 #include <platform/sdk_network.h>
 #include <platform/outage_record.h>
+#include <platform/watchdog.h>
 
 // Outage policy in seconds. Station attempts continue throughout.
 const uint32_t NATIVE_WIFI_AP_DELAY = 180;         // Setup AP, only if this boot was never online
@@ -133,9 +134,16 @@ mt7697::OutageRecord NativeWifiOutageSnapshot(uint32_t duration) {
   return record;
 }
 
-void NativeWifiRestart(uint32_t outage) {
+void NativeWifiRestart(uint32_t outage, bool now) {
   AddLog(LOG_LEVEL_INFO, PSTR("WIF: Offline for %u s, restarting"), static_cast<unsigned>(outage));
   mt7697::save_outage(NativeWifiOutageSnapshot(outage));
+  if (now) {
+    // A restart through the scheduler was seen to block on the dead radio.
+    mt7697::watchdog_restart_within(10000);
+    XsnsXdrvCall(FUNC_ABOUT_TO_RESTART);
+    SettingsSaveAll();
+    EspRestart();
+  }
   TasmotaGlobal.restart_flag = 2;
 }
 
@@ -153,7 +161,7 @@ bool NativeWifiRadioDead(void) {
   if (NativeWifiOutage.unanswered < 2) { return false; }
   if (!TasmotaGlobal.restart_flag &&
       outage >= (NativeWifiOutage.was_online ? NATIVE_WIFI_RESTART_DEAD : NATIVE_WIFI_RESTART_DEAD_BOOT)) {
-    NativeWifiRestart(outage);
+    NativeWifiRestart(outage, true);
   }
   return true;
 }
@@ -181,7 +189,7 @@ void NativeWifiCheckOutage(bool online) {
 #endif
   if (!TasmotaGlobal.restart_flag &&
       outage >= (TasmotaGlobal.power ? NATIVE_WIFI_RESTART_LIT : NATIVE_WIFI_RESTART_DARK)) {
-    NativeWifiRestart(outage);
+    NativeWifiRestart(outage, false);
   }
 }
 

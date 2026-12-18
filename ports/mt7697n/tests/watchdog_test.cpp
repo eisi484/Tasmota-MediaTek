@@ -37,6 +37,12 @@ int main() {
   try { entry(nullptr); } catch (const Stop&) { stopped = true; }
   // Healthy for 300 s, then restarted 60 s after the last beat.
   assert(stopped && prepared == 1 && passes >= 359 && passes <= 361 && feeds == passes);
+  // An announced restart is enforced even while the main loop keeps beating.
+  passes = feeds = 0; beats_left = 300; stopped = false;
+  mt7697::watchdog_beat();
+  mt7697::watchdog_restart_within(10000);
+  try { entry(nullptr); } catch (const Stop&) { stopped = true; }
+  assert(stopped && prepared == 2 && passes == 10);
   assert(!mt7697::loop_stalled(59999, 0) && mt7697::loop_stalled(60000, 0));
   puts("Watchdog tests passed: supervision, stall limit, wraparound, failed task creation");
 }

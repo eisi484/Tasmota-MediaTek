@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cassert>
 #include <cstdio>
+#include <string>
 #define PROGMEM
 #define PSTR(x) x
 #define TASMOTA_PLATFORM_MT7697N
@@ -68,6 +69,12 @@ struct {
 uint32_t dns_servers[2] = {0x01B2A8C0, 0};
 namespace mt7697 { uint32_t station_dns_server(uint8_t index) { return dns_servers[index]; } }
 bool radio_answers = true;
+int direct_restarts = 0;
+std::string restart_order;
+bool XsnsXdrvCall(uint32_t function) { assert(function == FUNC_ABOUT_TO_RESTART); restart_order += 'a'; return true; }
+void SettingsSaveAll() { restart_order += 's'; }
+void EspRestart() { restart_order += 'r'; ++direct_restarts; }
+namespace mt7697 { void watchdog_restart_within(uint32_t ms) { assert(ms == 10000); restart_order += 'w'; } }
 int probes = 0;
 namespace mt7697 { bool station_responsive() { ++probes; return radio_answers; } }
 #include "tasmota_support/support_wifi_mt7697.ino"
@@ -166,12 +173,13 @@ int main() {
   TasmotaGlobal.power=1;
   driver.connected=true;run(90);
   assert(WifiState()==WIFI_RESTART);
+  assert(!direct_restarts);  // Ordinary outages restart through the scheduler.
   probes=0;radio_answers=false;driver.connected=false;
   const int dead_recoveries=driver.recoveries;
   run(58);
   assert(!TasmotaGlobal.restart_flag && probes==2);
   run(5);
-  assert(TasmotaGlobal.restart_flag==2 && driver.recoveries==dead_recoveries && probes<=3);
+  assert(direct_restarts==1 && restart_order=="wasr" && driver.recoveries==dead_recoveries && probes<=3);
   assert(mt7697::load_outage(saved) && saved.unresponsive>=2 && saved.duration<=64);
   // One missed answer is not enough, and a recovered radio resets the count.
   radio_answers=true;driver.connected=true;run(25);TasmotaGlobal.restart_flag=0;
