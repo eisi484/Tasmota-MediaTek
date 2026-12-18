@@ -5,6 +5,7 @@
 #include "rx_trace.h"
 #endif
 #include <variant.h>
+#include <delay.h>
 #include <string.h>
 extern "C" {
 #include <wifi_api.h>
@@ -116,6 +117,16 @@ bool disconnect_station() {
   ++diagnostics.idle_disconnects;
   return true;
 }
+bool configure_station(const char* ssid, const char* password) {
+  const bool secured = password[0] != '\0';
+  return !(wifi_config_set_ssid(WIFI_PORT_STA,
+          reinterpret_cast<uint8_t*>(const_cast<char*>(ssid)), strlen(ssid)) < 0 ||
+      wifi_config_set_security_mode(WIFI_PORT_STA,
+          secured ? WIFI_AUTH_MODE_WPA2_PSK : WIFI_AUTH_MODE_OPEN,
+          secured ? WIFI_ENCRYPT_TYPE_AES_ENABLED : WIFI_ENCRYPT_TYPE_WEP_DISABLED) < 0 ||
+      (secured && wifi_config_set_wpa_psk_key(WIFI_PORT_STA,
+          reinterpret_cast<uint8_t*>(const_cast<char*>(password)), strlen(password)) < 0));
+}
 bool start_failed(const char* step) {
   ++diagnostics.start_failures;
   diagnostics.failed_step = step;
@@ -146,17 +157,29 @@ bool station_start(const char* ssid, const char* password) {
   // rejects mode 3. A fresh initialization has no association to disconnect.
   if (initialized && !disconnect_station()) return start_failed("disconnect");
   if (!interface_request(false, true)) return start_failed("interface");
-  const bool secured = password[0] != '\0';
-  if (wifi_config_set_ssid(WIFI_PORT_STA,
-          reinterpret_cast<uint8_t*>(const_cast<char*>(ssid)), strlen(ssid)) < 0 ||
-      wifi_config_set_security_mode(WIFI_PORT_STA,
-          secured ? WIFI_AUTH_MODE_WPA2_PSK : WIFI_AUTH_MODE_OPEN,
-          secured ? WIFI_ENCRYPT_TYPE_AES_ENABLED : WIFI_ENCRYPT_TYPE_WEP_DISABLED) < 0 ||
-      (secured && wifi_config_set_wpa_psk_key(WIFI_PORT_STA,
-          reinterpret_cast<uint8_t*>(const_cast<char*>(password)), strlen(password)) < 0)) return start_failed("credentials");
+  if (!configure_station(ssid, password)) return start_failed("credentials");
   if (wifi_config_reload_setting() < 0) return start_failed("reload");
   started = true;
   return true;
+}
+bool station_recover(RecoveryStep step, const char* ssid, const char* password) {
+  uint8_t mode = WIFI_MODE_STA_ONLY;
+  // The radio is shared with a setup AP; only a lone station may cycle it.
+  if (!wifi_ready() || wifi_config_get_opmode(&mode) < 0 || mode != WIFI_MODE_STA_ONLY) return false;
+  if (step == RecoveryStep::Radio) {
+    diagnostics.radio_result = wifi_config_set_radio(0);
+    delay(200);
+    const int on = wifi_config_set_radio(1);
+    if (on < 0) diagnostics.radio_result = on;
+    if (!configure_station(ssid, password)) return start_failed("credentials");
+  }
+  diagnostics.reload_result = wifi_config_reload_setting();
+  started = true;
+  return diagnostics.reload_result >= 0;
+}
+void station_failure_event(uint32_t code) {
+  diagnostics.failure_code.store(code);
+  diagnostics.failures.fetch_add(1);
 }
 bool station_stop() {
   started = false;
@@ -197,6 +220,9 @@ uint32_t station_dns_server(uint8_t index) {
 }
 bool SdkNetworkDriver::start(const char* ssid, const char* password) {
   return station_start(ssid, password);
+}
+bool SdkNetworkDriver::recover(RecoveryStep step, const char* ssid, const char* password) {
+  return station_recover(step, ssid, password);
 }
 bool SdkNetworkDriver::stop() { return station_stop(); }
 bool SdkNetworkDriver::online() { return station_online(); }

@@ -4477,13 +4477,24 @@ void CmndTcpStatus(void) {
     s.pool_used,s.pool_peak,s.pool_errors);
 #endif
 }
+void NativeWifiAppendOutage(const char* name, const mt7697::OutageRecord& r) {
+  // Steps and tries in order: 0 wait, 1 reload, 2 radio off/on, 3 reconnect.
+  ResponseAppend_P(PSTR(",\"%s\":{\"Seconds\":%u,\"Step\":%u,\"Tries\":[%u,%u,%u,%u],\"Reload\":%d,\"Radio\":%d,"
+                        "\"Disconnect\":%d,\"Failures\":%u,\"FailureCode\":\"%06X\"}"),
+    name, unsigned(r.duration), unsigned(r.step), r.tries[0], r.tries[1], r.tries[2], r.tries[3],
+    int(r.reload_result), int(r.radio_result), int(r.disconnect_result), unsigned(r.failures), unsigned(r.failure_code));
+}
+
 void CmndWifiStatus(void) {
   const auto& d = mt7697::station_diagnostics();
-  Response_P(PSTR("{\"WifiStatus\":{\"State\":%u,\"Error\":%u,\"LastOutage\":%u,\"Starts\":%u,"
-                  "\"StartFailures\":%u,\"FailedStep\":\"%s\",\"Stops\":%u,\"StopFailures\":%u,"
-                  "\"IdleDisconnects\":%u,\"DisconnectResult\":%d}}"),
-    unsigned(mt7697::station().state()), unsigned(mt7697::station().error()), unsigned(NativeWifiOutage.last),
-    d.starts, d.start_failures, d.failed_step, d.stops, d.stop_failures, d.idle_disconnects, d.disconnect_result);
+  Response_P(PSTR("{\"WifiStatus\":{\"State\":%u,\"Error\":%u,\"Starts\":%u,\"StartFailures\":%u,"
+                  "\"FailedStep\":\"%s\",\"Stops\":%u,\"StopFailures\":%u,\"IdleDisconnects\":%u"),
+    unsigned(mt7697::station().state()), unsigned(mt7697::station().error()),
+    d.starts, d.start_failures, d.failed_step, d.stops, d.stop_failures, d.idle_disconnects);
+  if (NativeWifiOutage.last.duration) { NativeWifiAppendOutage(PSTR("Recovered"), NativeWifiOutage.last); }
+  mt7697::OutageRecord saved;
+  if (mt7697::load_outage(saved)) { NativeWifiAppendOutage(PSTR("Restarted"), saved); }
+  ResponseAppend_P(PSTR("}}"));
 }
 
 void CmndWebStatus(void) {

@@ -16,7 +16,10 @@ with open(sys.argv[1], "rb") as stream:
     retained = elf.get_section_by_name(".boot_retained")
     assert retained["sh_type"] == "SHT_NOBITS"
     assert retained["sh_addr"] == 0x2003fff0 and retained["sh_size"] == 16
-    assert symbols["mt7697_boot_record"] == symbols["__StackTop"] == 0x2003fff0
+    assert symbols["mt7697_boot_record"] == 0x2003fff0
+    outage = elf.get_section_by_name(".outage_retained")
+    assert outage["sh_type"] == "SHT_NOBITS" and outage["sh_size"] == 64
+    assert outage["sh_addr"] == symbols["mt7697_outage_record"] == symbols["__StackTop"] == 0x2003ffb0
     assert symbols["__StackLimit"] >= symbols["__bss_end__"]
     for segment in elf.iter_segments():
         if segment["p_type"] == "PT_LOAD" and segment["p_filesz"]:
@@ -44,6 +47,8 @@ boot(0)
 call("_ZN6mt769715prepare_restartEv")
 intent = bytes(cpu.mem_read(record, 16))
 assert intent[:4] == b"TAS2" and intent[8:12] == b"RST1"
+outage_bytes = bytes(range(64))
+cpu.mem_write(symbols["mt7697_outage_record"], outage_bytes)
 # Run actual SDK data copies/BSS clearing from reset through SystemInit entry.
 # The loader hands off with the original SRAM-end SP. The application's very
 # first instruction must replace it before any stack write.
@@ -52,6 +57,7 @@ cpu.emu_start(symbols["Reset_Handler"] | 1, symbols["SystemInit"] & ~1, count=10
 assert cpu.reg_read(UC_ARM_REG_PC) == symbols["SystemInit"] & ~1
 assert cpu.reg_read(UC_ARM_REG_SP) == symbols["__StackTop"]
 assert bytes(cpu.mem_read(record, 16)) == intent
+assert bytes(cpu.mem_read(symbols["mt7697_outage_record"], 64)) == outage_bytes
 boot(4)
 boot(7)  # Restart intent is consumed; an unplanned reset is not a requested one.
 put(0x8308003c, 1 << 15)

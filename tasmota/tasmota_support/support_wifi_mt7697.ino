@@ -6,6 +6,7 @@
 #include <platform/network.h>
 #include <utility/wl_definitions.h>
 #include <platform/sdk_network.h>
+#include <platform/outage_record.h>
 
 // Outage policy in seconds. Station attempts continue throughout.
 const uint32_t NATIVE_WIFI_AP_DELAY = 180;         // Setup AP, only if this boot was never online
@@ -18,7 +19,7 @@ struct {
   bool ap_tried = false;
   bool ap_active = false;        // The setup AP was opened automatically
   bool connect_pending = false;  // Connect once a failed station stop recovers
-  uint32_t last = 0;             // Duration of the last finished outage
+  mt7697::OutageRecord last;     // Last outage that ended without a restart
 } NativeWifiOutage;
 
 void WifiSetState(uint8_t state) {
@@ -110,10 +111,26 @@ void NativeWifiFallbackBegin(void) {
 }
 #endif
 
+mt7697::OutageRecord NativeWifiOutageSnapshot(uint32_t duration) {
+  const auto& d = mt7697::station_diagnostics();
+  mt7697::OutageRecord record;
+  record.duration = duration;
+  for (uint32_t i = 0; i < 4; i++) {
+    record.tries[i] = mt7697::station().tries(static_cast<mt7697::RecoveryStep>(i));
+  }
+  record.reload_result = d.reload_result;
+  record.radio_result = d.radio_result;
+  record.disconnect_result = d.disconnect_result;
+  record.failures = d.failures.load();
+  record.failure_code = d.failure_code.load();
+  record.step = static_cast<uint32_t>(mt7697::station().step());
+  return record;
+}
+
 void NativeWifiCheckOutage(bool online) {
   if (online) {
     const uint32_t finished = UpTime() - NativeWifiOutage.since;
-    if (finished > 5) { NativeWifiOutage.last = finished; }  // Checked about once per second
+    if (finished > 5) { NativeWifiOutage.last = NativeWifiOutageSnapshot(finished); }  // Checked about once per second
     NativeWifiOutage.since = UpTime();
     NativeWifiOutage.was_online = true;
     return;
@@ -124,7 +141,7 @@ void NativeWifiCheckOutage(bool online) {
 #ifdef USE_WEBSERVER
   // A station that never connected may have wrong credentials.
   if (!NativeWifiOutage.was_online && !NativeWifiOutage.ap_tried &&
-      outage >= NATIVE_WIFI_AP_DELAY && state == mt7697::NetworkState::RetryWait) {
+      outage >= NATIVE_WIFI_AP_DELAY) {
     NativeWifiFallbackBegin();
     return;
   }
@@ -132,6 +149,7 @@ void NativeWifiCheckOutage(bool online) {
   if (!TasmotaGlobal.restart_flag &&
       outage >= (TasmotaGlobal.power ? NATIVE_WIFI_RESTART_LIT : NATIVE_WIFI_RESTART_DARK)) {
     AddLog(LOG_LEVEL_INFO, PSTR("WIF: Offline for %u s, restarting"), static_cast<unsigned>(outage));
+    mt7697::save_outage(NativeWifiOutageSnapshot(outage));
     TasmotaGlobal.restart_flag = 2;
   }
 }

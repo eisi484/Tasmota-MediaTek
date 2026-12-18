@@ -70,18 +70,25 @@ readback. Original broker and light settings were restored after the test.
 
 ## Wi-Fi outages
 
-The station keeps retrying for the whole outage, with pauses of up to 60 seconds;
-the light stays as it is. A radio stop that fails is retried the same way instead of
-leaving the station in a fault state until the next power cycle.
+The light stays as it is during an outage. Reconnection escalates:
 
-- If the lamp was online since boot, its credentials are known to work and the setup AP
-  does not open.
-- If it was never online since boot, the setup AP opens once after about three minutes.
-  Its three-minute timeout returns to the saved network without a restart. A setup AP
-  opened on request still ends with a restart.
-- As a last resort the lamp restarts after 10 minutes offline while the light is off, or
-  after 15 minutes while it is on. With `SetOption0 1` the power state is restored.
+1. For two minutes the SDK reconnects on its own, undisturbed.
+2. Then one step per minute, repeating: reload the Wi-Fi settings, switch the radio off
+   and on, disconnect and start the station again.
+3. As a last resort the lamp restarts after 10 minutes offline while the light is off, or
+   after 15 minutes while it is on. With `SetOption0 1` the power state is restored.
 
-`WifiStatus` shows the station state, attempts, failures and the last outage in seconds.
-The times are constants in `support_wifi_mt7697.ino`. The policy is covered by host tests
-with a simulated radio; it has not been validated on hardware yet.
+If the lamp was online since boot, its credentials are known to work and the setup AP does
+not open. Otherwise the setup AP opens once after about three minutes; its three-minute
+timeout returns to the saved network without a restart. A setup AP opened on request still
+ends with a restart. A failed radio stop is retried instead of leaving the station in a
+fault state until the next power cycle.
+
+`WifiStatus` shows the station state and, for the last outage, its duration, the step that
+was active at the end (0 wait, 1 reload, 2 radio, 3 reconnect), the tries per step and the
+SDK results. `Recovered` ended without a restart. `Restarted` ended with the last-resort
+restart; it is kept in 64 bytes of retained SRAM at 0x2003FFB0 until power is removed.
+
+On a Ceiling 3 the last-resort restart has been observed to restore the connection after
+the router had rejected the lamp. Disconnecting and starting the station again did not
+restore it. The other steps have not been validated on hardware yet.

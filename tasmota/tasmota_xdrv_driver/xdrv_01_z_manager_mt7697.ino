@@ -25,8 +25,9 @@ bool native_failure_handler_registered = false;
 int32_t NativeWifiFailureEvent(wifi_event_t, uint8_t* payload, uint32_t length) {
   // Preserve the SDK's port/reason bytes; logging happens on the main task.
   if (length >= 3) {
-    native_connection_failure.store(0x80000000u | unsigned(payload[0]) |
-        (unsigned(payload[1]) << 8) | (unsigned(payload[2]) << 16));
+    const unsigned code = unsigned(payload[0]) | (unsigned(payload[1]) << 8) | (unsigned(payload[2]) << 16);
+    native_connection_failure.store(0x80000000u | code);
+    mt7697::station_failure_event(code);
   }
   return 0;
 }

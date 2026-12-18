@@ -20,6 +20,8 @@ namespace mt7697 { bool apply_setup_ap() {
 void report_network_rx() {}
 void network_trace_printf(const char*, ...) {}
 }
+static unsigned delayed=0;
+void delay(uint32_t ms) {delayed=ms;}
 extern "C" {
 const ip_addr_t zero_ip{};
 ip_addr_t dns_getserver(uint8_t numdns) { return ip_addr_t{numdns == 0 ? 0x01B2A8C0u : 0u}; }
@@ -42,7 +44,8 @@ int wifi_config_set_opmode(uint8_t mode) {
   int result=operation('M');if(result==0)radio_mode=mode;return result;
 }
 int wifi_config_set_radio(uint8_t on) {
-  (void)on;assert(false && "Station lifecycle must not toggle shared radio");return -1;
+  assert(radio_mode==WIFI_MODE_STA_ONLY && "Shared radio must not be toggled");
+  return operation(on?'1':'0');
 }
 int wifi_connection_disconnect_ap() {int result=operation('D');if (result==0)link_status=0;return result;}
 int wifi_config_set_ssid(uint8_t port,uint8_t*,uint8_t) { assert(port==0);return operation('S'); }
@@ -145,5 +148,26 @@ int main() {
   assert(!station_start("router","password"));
   assert(!strcmp(station_diagnostics().failed_step,"disconnect"));
   fail_call=0;
+  // Recovery steps never disconnect; only the radio step cycles the radio.
+  radio_mode=WIFI_MODE_STA_ONLY;link_status=0;calls=0;sequence.clear();
+  assert(station_recover(RecoveryStep::Reload,"router","password") && sequence=="R");
+  sequence.clear();
+  assert(station_recover(RecoveryStep::Radio,"router","password") && sequence=="01SAKR" && delayed==200);
+  calls=0;fail_call=1;sequence.clear();
+  assert(station_recover(RecoveryStep::Radio,"router","password") && sequence=="01SAKR");
+  assert(station_diagnostics().radio_result==-1);
+  calls=0;fail_call=1;
+  assert(!station_recover(RecoveryStep::Reload,"router","password"));
+  assert(station_diagnostics().reload_result==-1);
+  fail_call=0;
+  link_status=1;assert(!station_online());iface.ip_addr.addr=5;iface.lease=true;
+  assert(station_online());
+  for (uint8_t mode : {WIFI_MODE_AP_ONLY,WIFI_MODE_REPEATER}) {
+    radio_mode=mode;sequence.clear();
+    assert(!station_recover(RecoveryStep::Radio,"router","password") && sequence.empty());
+  }
+  radio_mode=WIFI_MODE_STA_ONLY;
+  station_failure_event(0x1234);
+  assert(station_diagnostics().failures==1 && station_diagnostics().failure_code==0x1234);
   puts("SDK station: thread ownership, fresh leases, DNS servers, WPA2/AES, failure paths passed");
 }

@@ -21,6 +21,7 @@ bool Network::begin(const char* ssid, const char* password, uint32_t now) {
   memcpy(password_, password, password_size + 1);
   retry_ms_ = 5000;
   wanted_ = true;
+  watch();
   start(now);
   return state_ == NetworkState::Connecting;
 }
@@ -58,6 +59,27 @@ void Network::retry(uint32_t now, NetworkError error) {
   state_ = NetworkState::RetryWait;
   since_ = now;
   error_ = error;
+}
+
+void Network::watch() {
+  step_ = RecoveryStep::Wait;
+  memset(tries_, 0, sizeof(tries_));
+}
+
+void Network::escalate(uint32_t now) {
+  step_ = step_ == RecoveryStep::Reconnect ? RecoveryStep::Reload :
+      static_cast<RecoveryStep>(static_cast<unsigned>(step_) + 1);
+  uint8_t& tries = tries_[static_cast<unsigned>(step_)];
+  if (tries < 255) { ++tries; }
+  since_ = now;
+  error_ = NetworkError::TimedOut;
+  if (step_ != RecoveryStep::Reconnect) {
+    driver_.recover(step_, ssid_, password_);
+  } else if (driver_.stop()) {
+    start(now);
+  } else {
+    fault(now);
+  }
 }
 
 void Network::fault(uint32_t now) {
@@ -101,14 +123,13 @@ void Network::poll(uint32_t now) {
     retry_ms_ = 5000;
     return;
   }
-  const bool timed_out = state_ == NetworkState::Connecting &&
-                        static_cast<uint32_t>(now - since_) >= 30000;
-  if (state_ == NetworkState::Online || timed_out) {
-    if (!driver_.stop()) {
-      fault(now);
-      return;
-    }
-    retry(now, timed_out ? NetworkError::TimedOut : NetworkError::None);
+  if (state_ == NetworkState::Online) {
+    watch();
+    since_ = now;
+    state_ = NetworkState::Connecting;
+    return;
   }
+  const uint32_t limit = step_ == RecoveryStep::Wait ? 120000 : 60000;
+  if (static_cast<uint32_t>(now - since_) >= limit) { escalate(now); }
 }
 }  // namespace mt7697

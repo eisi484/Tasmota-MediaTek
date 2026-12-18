@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 using namespace mt7697;
 struct FakeNetwork : NetworkDriver {
@@ -13,6 +14,13 @@ struct FakeNetwork : NetworkDriver {
   bool start(const char*, const char*) override { ++starts; return starts_ok; }
   bool stop() override { ++stops; connected = false; return stops_ok; }
   bool online() override { return connected; }
+  bool recovers_ok = true;
+  std::string steps;
+  bool recover(RecoveryStep step, const char* ssid, const char*) override {
+    assert(ssid[0]);
+    steps += static_cast<char>('0' + static_cast<int>(step));
+    return recovers_ok;
+  }
 };
 struct FakeStorage : SettingsBackend {
   std::array<uint8_t, kSettingsSize> saved{};
@@ -46,43 +54,65 @@ int main() {
   assert(driver.starts == 0);
   assert(network.begin("ssid", "password", 100));
   assert(network.state() == NetworkState::Connecting);
-  network.poll(30099);
-  assert(driver.stops == 0);
-  network.poll(30100);
-  assert(network.error() == NetworkError::TimedOut);
-  assert(driver.stops == 1);
-  network.poll(35099);
-  assert(driver.starts == 1);
-  network.poll(35100);
-  assert(driver.starts == 2);
+  // The SDK gets two minutes undisturbed, then the steps escalate and repeat.
+  network.poll(120099);
+  assert(driver.steps.empty() && driver.stops == 0 && driver.starts == 1);
+  network.poll(120100);
+  assert(driver.steps == "1" && network.error() == NetworkError::TimedOut);
+  network.poll(180099);
+  assert(driver.steps == "1");
+  network.poll(180100);
+  assert(driver.steps == "12" && driver.stops == 0);
+  network.poll(240100);
+  assert(driver.stops == 1 && driver.starts == 2 && network.step() == RecoveryStep::Reconnect);
+  driver.recovers_ok = false;  // A failed step does not end the escalation.
+  network.poll(300100);
+  network.poll(360100);
+  assert(driver.steps == "1212" && network.state() == NetworkState::Connecting);
+  driver.recovers_ok = true;
   driver.connected = true;
-  network.poll(35101);
+  network.poll(360101);
   assert(network.state() == NetworkState::Online);
-  assert(!network.begin("ssid", "bad", 35102));
+  // The step that worked stays readable while online.
+  assert(network.step() == RecoveryStep::Radio);
+  assert(network.tries(RecoveryStep::Reload) == 2 && network.tries(RecoveryStep::Radio) == 2 &&
+         network.tries(RecoveryStep::Reconnect) == 1);
+  assert(!network.begin("ssid", "bad", 360102));
   assert(network.state() == NetworkState::Online && driver.connected);
+  // A lost link is left to the SDK first, without a stop or start.
   driver.connected = false;
-  network.poll(35103);
-  assert(network.state() == NetworkState::RetryWait);
-  network.poll(40103);
-  assert(driver.starts == 3);
+  network.poll(360103);
+  assert(network.state() == NetworkState::Connecting && network.step() == RecoveryStep::Wait);
+  assert(network.tries(RecoveryStep::Radio) == 0);
+  network.poll(480102);
+  assert(driver.stops == 1 && driver.starts == 2 && driver.steps == "1212");
+  driver.connected = true;
+  network.poll(480102);
+  assert(network.state() == NetworkState::Online && network.step() == RecoveryStep::Wait);
   assert(network.stop());
   network.poll(1000000);
-  assert(driver.starts == 3 && network.state() == NetworkState::Disabled);
+  assert(driver.starts == 2 && network.state() == NetworkState::Disabled);
 
   // Unsigned elapsed-time comparisons across millis() wrap.
   assert(network.begin("open", "", UINT32_MAX - 10000));
-  network.poll(19998);
-  assert(network.state() == NetworkState::Connecting);
-  network.poll(19999);
-  assert(network.state() == NetworkState::RetryWait);
+  network.poll(109998);
+  assert(driver.steps == "1212");
+  network.poll(109999);
+  assert(driver.steps == "12121");
+  assert(network.stop());
   driver.starts_ok = false;
-  network.poll(24999);
-  assert(network.error() == NetworkError::StartFailed);
+  assert(!network.begin("ssid", "password", 20000));
+  assert(network.state() == NetworkState::RetryWait && network.error() == NetworkError::StartFailed);
   int attempts = driver.starts;
-  network.poll(34998);
+  network.poll(24999);
   assert(driver.starts == attempts);
+  network.poll(25000);
+  assert(driver.starts == attempts + 1);
   network.poll(34999);
   assert(driver.starts == attempts + 1);
+  network.poll(35000);
+  assert(driver.starts == attempts + 2);
+  ++attempts;
   // Stop failure is a fault, never silently "disabled".
   driver.stops_ok = false;
   assert(!network.stop());
@@ -102,20 +132,22 @@ int main() {
   assert(network.begin("ssid", "password", 0));
   attempts = driver.starts;
   driver.stops_ok = false;
-  network.poll(30000);
+  network.poll(120000);
+  network.poll(180000);
+  network.poll(240000);
   assert(network.state() == NetworkState::Fault && network.error() == NetworkError::StopFailed);
   int stops = driver.stops;
-  network.poll(34999);
+  network.poll(244999);
   assert(driver.stops == stops);
-  network.poll(35000);
+  network.poll(245000);
   assert(driver.stops == stops + 1 && network.state() == NetworkState::Fault);
-  network.poll(44999);
+  network.poll(254999);
   assert(driver.stops == stops + 1);
   driver.stops_ok = true;
-  network.poll(45000);
+  network.poll(255000);
   assert(driver.starts == attempts + 1 && network.state() == NetworkState::Connecting);
   driver.connected = true;
-  network.poll(45001);
+  network.poll(255001);
   assert(network.state() == NetworkState::Online);
   assert(network.stop());
 

@@ -10,8 +10,10 @@
 #include "language/en_GB.h"
 #include "include/tasmota_template.h"
 #include "include/tasmota_types.h"
-#include "../platform/network.h"
+#include "../platform/sdk_network.h"
+#include "../platform/outage_record.h"
 
+extern "C" volatile uint32_t mt7697_outage_record[16];
 TSettings settings{};
 TSettings* Settings = &settings;
 struct {
@@ -39,10 +41,14 @@ struct Driver : mt7697::NetworkDriver {
   bool start(const char*, const char*) override { ++starts; return true; }
   bool stop() override { connected = false; return stops_ok; }
   bool online() override { return connected; }
+  bool recover(mt7697::RecoveryStep, const char*, const char*) override { ++recoveries; return true; }
+  int recoveries = 0;
 } driver;
 namespace mt7697 {
 Network native_network(driver);
 Network& station() { return native_network; }
+StationDiagnostics station_counters;
+const StationDiagnostics& station_diagnostics() { return station_counters; }
 }
 
 bool manager_active=false;
@@ -102,7 +108,7 @@ int main() {
   assert(TasmotaGlobal.global_state.network_down && TasmotaGlobal.rules_flag.wifi_disconnected);
   now = 11000;
   WifiCheck(WIFI_RESTART);
-  assert(driver.starts == 2);
+  assert(driver.starts == 1);  // The SDK reconnects undisturbed at first.
   now = 12000;
   driver.connected = true;
   WifiCheck(WIFI_RESTART);
@@ -127,17 +133,25 @@ int main() {
   int starts=driver.starts;
   TasmotaGlobal.power=1;
   run(800);
-  assert(manager_starts==managers && !TasmotaGlobal.restart_flag && driver.starts>starts+5);
+  assert(manager_starts==managers && !TasmotaGlobal.restart_flag && driver.recoveries>=6 && driver.starts>starts);
   driver.connected=true;
   run(90);
   assert(WifiState()==WIFI_RESTART);
-  assert(NativeWifiOutage.last>=800 && NativeWifiOutage.last<=900);
+  assert(NativeWifiOutage.last.duration>=800 && NativeWifiOutage.last.duration<=900 &&
+         NativeWifiOutage.last.tries[1]>=3);
   // Last resort: 15 minutes while lit, 10 minutes while dark.
   driver.connected=false;
   run(890);
   assert(!TasmotaGlobal.restart_flag);
   run(20);
   assert(TasmotaGlobal.restart_flag==2 && manager_starts==managers);
+  // The result survives the restart; corruption or power loss discards it.
+  mt7697::OutageRecord saved;
+  assert(mt7697::load_outage(saved) && saved.duration>=900 && saved.tries[1]>=3 && saved.tries[2]>=3);
+  mt7697_outage_record[2]^=1;assert(!mt7697::load_outage(saved));mt7697_outage_record[2]^=1;
+  assert(mt7697::load_outage(saved));
+  for (auto& word : mt7697_outage_record) word=0;
+  assert(!mt7697::load_outage(saved));
   TasmotaGlobal.restart_flag=0;TasmotaGlobal.power=0;
   driver.connected=true;run(90);driver.connected=false;
   run(590);
