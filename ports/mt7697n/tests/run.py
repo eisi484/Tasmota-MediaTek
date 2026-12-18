@@ -46,6 +46,11 @@ if __name__ == "__main__":
     if not captive:
         raise RuntimeError("CaptivePortal function not found")
     (output / "captive_portal_function.inc").write_text(captive.group(), encoding="utf-8")
+    referer = re.search(r"^bool HttpCheckPriviledgedAccess\(bool autorequestauth = true\) \{.*?^\}",
+                        web_source, re.M | re.S)
+    if not referer:
+        raise RuntimeError("HttpCheckPriviledgedAccess function not found")
+    (output / "referer_function.inc").write_text(referer.group(), encoding="utf-8")
     if options.generate_only:
         sys.exit(0)
     subprocess.run([sys.executable, str(HERE / "sketch_test.py")], check=True)

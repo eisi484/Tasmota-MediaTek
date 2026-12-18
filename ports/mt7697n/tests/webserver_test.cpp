@@ -67,8 +67,25 @@ static void WSSend(int code,const char* type,const char* body) {server.send(code
 #define D_LOG_HTTP ""
 #define D_REDIRECTED ""
 #define CT_PLAIN "text/plain"
-static void AddLog(int,const char*) {}
+template<class... T> static void AddLog(int,const char*,T...) {}
 #include "captive_portal_function.inc"
+#define LOG_LEVEL_INFO 0
+#undef PSTR
+#define PSTR(x) x
+#define TASMOTA_PLATFORM_MT7697N
+enum {HTTP_OFF,HTTP_USER,HTTP_ADMIN};
+static struct {int state=HTTP_ADMIN;} Web;
+static struct {struct {bool disable_referer_chk=false;} flag5;} config, *Settings=&config;
+static struct {const char* hostname="tasmota-lamp";} TasmotaGlobal;
+static struct {IPAddress localIP() {return IPAddress(192,168,4,9);}} WiFi;
+static void HandleRoot() {}
+static bool WebAuthenticate() {return true;}
+#include "referer_function.inc"
+static void command() {
+  if (!HttpCheckPriviledgedAccess(false)) return;
+  ++calls;server.send(200,"application/json","{}");
+}
+static void silent() {++calls;}
 static void missing() {
   if (!CaptivePortal()) server.send(404,"text/plain","Not found");
 }
@@ -150,6 +167,25 @@ int main() {
   manager_mode=false;
   request("GET /hotspot-detect.html HTTP/1.1\r\nHost: captive.apple.com\r\n\r\n");
   assert(outgoing.find("404")!=std::string::npos && outgoing.find("Location:")==std::string::npos);
+  // The actual Tasmota referer check answers denied requests.
+  server.on("/cm",HTTP_GET,command);server.on("/silent",HTTP_GET,silent);
+  const unsigned commands=calls;
+  for (const char* referer : {"","Referer: http://example.com/\r\n"}) {
+    request(std::string("GET /cm?cmnd=State HTTP/1.1\r\n")+referer+"\r\n");
+    assert(outgoing.find("HTTP/1.1 403")==0 && calls==commands);
+  }
+  for (const char* referer : {"http://192.168.4.9/","http://tasmota-lamp/"}) {
+    request(std::string("GET /cm?cmnd=State HTTP/1.1\r\nReferer: ")+referer+"\r\n\r\n");
+    assert(outgoing.find("HTTP/1.1 200")==0);
+  }
+  config.flag5.disable_referer_chk=true;
+  request("GET /cm?cmnd=State HTTP/1.1\r\n\r\n");
+  assert(outgoing.find("HTTP/1.1 200")==0 && calls==commands+3);
+  config.flag5.disable_referer_chk=false;
+  // A handler without a response closes even a keep-alive connection at once.
+  incoming="GET /silent HTTP/1.1\r\n\r\n";position=0;outgoing.clear();pending=true;
+  for (unsigned i=0;i<20;++i) {server.handleClient();++now;}
+  assert(!connected && outgoing.empty() && calls==commands+4);
   server.on("/large",HTTP_GET,large_page);
   for (int error:{EAGAIN,ENOMEM,ENOBUFS,EINTR}) {
     send_error=error;send_failures=7;close_failures=3;
