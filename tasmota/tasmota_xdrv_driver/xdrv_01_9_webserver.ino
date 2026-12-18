@@ -861,6 +861,10 @@ bool HttpCheckPriviledgedAccess(bool autorequestauth = true) {
 #endif  // USE_ETHERNET
     }
     AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_HTTP "Referer '%s' denied. Use 'SO128 1' for HTTP API commands. 'Webpassword' is recommended."), referer.c_str());
+#ifdef TASMOTA_PLATFORM_MT7697N
+    // Answer the request; the client would otherwise wait for its own timeout.
+    Webserver->send(403, "text/plain", "Referer denied. Use 'SetOption128 1' for HTTP API commands.");
+#endif
     return false;
   } else {
     return true;

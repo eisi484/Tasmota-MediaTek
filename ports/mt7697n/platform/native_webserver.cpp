@@ -313,6 +313,8 @@ void TasmotaWebServer::handleClient() {
   for (unsigned i=0;i<route_count_;++i)
     if (routes_[i].uri==uri_ && (routes_[i].method==HTTP_ANY || routes_[i].method==method_)) {handler=routes_[i].handler;break;}
   if (handler) handler(); else send(404,"text/plain","Not found");
+  // Without a response, only closing tells the client that none will follow.
+  if (!client_.head_ && !client_.failed_) client_.keep_alive_=false;
   client_.stop(); // Finish this response; reusable sockets return to the idle set.
 }
 String TasmotaWebServer::arg(const String& name) const {
