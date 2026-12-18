@@ -24,12 +24,33 @@ are authoritative. Do not mix the stock radio offset 0x8000 with this layout.
 The downloaded newer loader explicitly supports the tested GD25Q32; the older
 SDK loader fell back to 2 MiB geometry and failed the OTA marker write.
 
-First conversion requires a separately verified serial procedure to install a
-coherent loader/radio/application layout and initialize NVDM. Keep device-specific
-backups private. Leave eFuses unchanged: RF calibration resides there and no
-change was required by this port. Recovery uses the momentary START input held
-at power-on; normal boot leaves it unpressed. Serial recovery is not exposed by
-a software command. Never attach a non-isolated serial setup to live mains.
+Except for the Wi-Fi route below, first conversion requires a separately verified
+serial procedure to install a coherent loader/radio/application layout and
+initialize NVDM. Keep device-specific backups private. Leave eFuses unchanged:
+RF calibration resides there and no change was required by this port. Recovery
+uses the momentary START input held at power-on; normal boot leaves it
+unpressed. Serial recovery is not exposed by a software command. Never attach a
+non-isolated serial setup to live mains.
+
+### Ceiling 3 and Ceiling 4: conversion over Wi-Fi
+
+The external project
+[yeelight-mt7697-tasmota-migration](https://github.com/eisi484/yeelight-mt7697-tasmota-migration)
+converts these lamps without opening them, using no UART or flash programmer:
+
+| Model ID | Required stock version |
+| --- | --- |
+| `yeelink.light.ceiling3` | 2.0.2_0048 |
+| `yeelink.light.ceiling4` | 2.0.2_0056 |
+
+It installs a modified stock OTA once through the Xiaomi cloud, reads the full
+flash twice as a backup, and then has the stock bootloader copy the layout above
+into place. It has been used on one lamp of each model. **It does not support the
+YLXD01YL** and refuses other models and stock versions.
+
+The last step replaces the bootloader. A power cut during roughly half a second
+at its end leaves a lamp that needs serial or flash-programmer recovery, and
+there is no scripted return to stock. Read that project's documentation first.
 
 ## Updating an already converted device
 
