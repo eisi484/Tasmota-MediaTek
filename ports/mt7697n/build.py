@@ -171,7 +171,7 @@ def main():
         json_parser = HERE.parents[1] / "lib/default/jsmn-shadinger-1.0/src"
         flags += ["-DMT7697_DEPENDENCY_PROBE", "-I" + mqtt.as_posix(),
                   "-I" + json_parser.as_posix()]
-        sources += [HERE / "dependency_probe.cpp", mqtt / "PubSubClient.cpp",
+        sources += [HERE / "dependency_probe.cpp", mqtt / "PubSubClient_311.cpp", mqtt / "PubSubClient_5.cpp",
                     json_parser / "JsonParser.cpp", json_parser / "jsmn.cpp"]
     if options.platform:
         bear = HERE.parents[1] / "lib/lib_ssl/bearssl-esp8266/src"

@@ -101,7 +101,8 @@ static void large_page() {
   const std::string chunk(1000,'x');
   unsigned count=server.hasArg("oversize")?40:20;
   while(count--) server.sendContent(chunk.c_str(),chunk.size());
-  server.sendContent("");
+  assert(server.isChunked() && !server.isKeepAlive() && server.client().available()==0);
+  server.endChunked(); assert(!server.isChunked()); server.endChunked(); // Only one terminator.
 }
 static void save() {
   ++calls;
@@ -170,7 +171,8 @@ int main() {
   // The actual Tasmota referer check answers denied requests.
   server.on("/cm",HTTP_GET,command);server.on("/silent",HTTP_GET,silent);
   const unsigned commands=calls;
-  for (const char* referer : {"","Referer: http://example.com/\r\n"}) {
+  for (const char* referer : {"","Referer: http://example.com/\r\n",
+      "Referer: http://192.168.4.99/\r\n","Referer: http://tasmota-lamp.example.com/\r\n"}) {
     request(std::string("GET /cm?cmnd=State HTTP/1.1\r\n")+referer+"\r\n");
     assert(outgoing.find("HTTP/1.1 403")==0 && calls==commands);
   }

@@ -23,6 +23,7 @@
 #undef USE_SDCARD
 #undef USE_TIMERS
 #undef USE_SUNRISE
+#undef USE_LOCATION
 #undef USE_RULES
 #undef USE_SCRIPT
 #undef USE_BERRY

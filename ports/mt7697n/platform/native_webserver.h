@@ -16,6 +16,10 @@ class NativeWebClient {
   size_t write(const char* data, size_t size);
   size_t write(const uint8_t* data, size_t size) { return write(reinterpret_cast<const char*>(data), size); }
   void stop();
+  bool connected() const { return socket_ >= 0; }
+  // Requests are consumed completely before their handler runs.
+  int available() const { return 0; }
+  int read(uint8_t*, size_t) { return -1; }
   void flush() {} // Queued output drains through handleClient(), without blocking.
   IPAddress remoteIP() const { return peer_; }
  private:
@@ -64,6 +68,11 @@ class TasmotaWebServer {
   void sendContent(const String& body);
   void sendContent(const char* data, size_t size);
   bool isChunked() const { return chunked_; }
+  void endChunked();
+  // handleClient() manages persistent connections itself, after client().stop().
+  // Reporting false keeps WSContentEnd() on that path.
+  void setKeepAlive(bool) {}
+  bool isKeepAlive() const { return false; }
  private:
   struct Pair { String name, value; };
   struct Route { String uri; HTTPMethod method; void (*handler)(); };

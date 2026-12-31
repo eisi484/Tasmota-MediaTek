@@ -66,6 +66,7 @@
 #define D_BATTERY_CHARGE "Lading"    // Battery charge in %
 #define D_BLINK "Flits"
 #define D_BLINKOFF "FlitsAf"
+#define D_BOOST "Boost"
 #define D_BOOT_COUNT "Opstarttelling"
 #define D_BRIGHTLIGHT "Helder"
 #define D_BSSID "BSSId"
@@ -74,6 +75,7 @@
 #define D_BYTES "Bytes"
 #define D_CELSIUS "Celsius"
 #define D_CHANNEL "Kanaal"
+#define D_CHILD_LOCK "Child Lock"
 #define D_CO2 "Koolstofdioksied"
 #define D_CODE "kode"                // Button code
 #define D_COLDLIGHT "Koud"
@@ -89,6 +91,7 @@
 #define D_DARKLIGHT "Donker"
 #define D_DATA "Data"
 #define D_DEBUG "Ontfout"
+#define D_DECRYPTION "Decryption"
 #define D_DEWPOINT "Dou punt"
 #define D_DISABLED "Gedeaktiveer"
 #define D_DISCONNECTED "Disconnected"
@@ -128,6 +131,8 @@
 #define D_ILLUMINANCE "Verligting"
 #define D_IMMEDIATE "onmiddellik"      // Button immediate
 #define D_INDEX "Indeks"
+#define D_AIRQUALITY "Lugkwaliteit"
+#define D_IAQ_CALIBRATING "(basislyn kalibrasie, hou die lug skoon)"
 #define D_INFO "Inligting"
 #define D_INFRARED "Infrarooi"
 #define D_INITIALIZED "Geïnisialiseer"
@@ -227,6 +232,7 @@
 #define D_WATER_DEPTH "Water diepte"
 #define D_WEB_SERVER "Webbediener"
 #define D_WEIGHT "Gewig"
+#define D_WINDOW_OPEN "Window open"
 
 // tasmota.ino
 #define D_WARNING_MINIMAL_VERSION "WAARSKUWING Hierdie weergawe ondersteun nie aanhoudende instellings nie"
@@ -1054,6 +1060,8 @@
 #define D_SENSOR_C8_CO2_5K_TX  "C8-CO2-5K Tx"
 #define D_SENSOR_MKSKYBLU_TX   "MkSkyBlu Tx"
 #define D_SENSOR_MKSKYBLU_RX   "MkSkyBlu Rx"
+#define D_SENSOR_SPS30_TX      "SPS30 Tx"
+#define D_SENSOR_SPS30_RX      "SPS30 Rx"
 
 // Units
 #define D_UNIT_AMPERE "A"

@@ -74,3 +74,7 @@ tasmota-qemu
 *.pcap
 *.pcapng
 *.su
+
+# Local ESP-IDF build files, not tracked
+/sdkconfig.defaults
+/CMakeLists.txt

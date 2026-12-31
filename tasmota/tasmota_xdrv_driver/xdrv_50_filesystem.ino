@@ -25,7 +25,7 @@
 
 // Enables serving of static files on /fs/
 // costs 1844 bytes of flash and 40 bytes of RAM
-// probably not useful on esp8266, but useful on esp32
+// ESP32 uses a dedicated RequestHandler, ESP8266 one built on the core's own.
 // You could serve a whole webapp from Tas itself.
 //#define UFILESYS_STATIC_SERVING
 
@@ -191,7 +191,10 @@ char *fileOnly(char *fname){
 
 
 #ifdef USE_SDCARD
+bool sdcard_init = false;
+
 void UfsCheckSDCardInit(void) {
+  if (sdcard_init) { return; }
   // Try SPI mode first
   // SPI mode requires SDCARD_CS to be configured
 /*
@@ -214,12 +217,9 @@ void UfsCheckSDCardInit(void) {
     if (SD.begin(cs)) {
 #endif // ESP8266
 #ifdef ESP32
-    if (1 == spi_bus) {
-      SPI_HSPI.begin(Pin(GPIO_SPI_CLK, spi_bus), Pin(GPIO_SPI_MISO, spi_bus), Pin(GPIO_SPI_MOSI, spi_bus), -1);
-    } else {
-      SPI.begin(Pin(GPIO_SPI_CLK), Pin(GPIO_SPI_MISO), Pin(GPIO_SPI_MOSI), -1);
-    }
-    if (SD.begin(cs, (1 == spi_bus) ? SPI_HSPI : SPI)) {
+    SPIClass &bus = (1 == spi_bus) ? SPI_HSPI : SPI;
+    bus.begin(Pin(GPIO_SPI_CLK, spi_bus), Pin(GPIO_SPI_MISO, spi_bus), Pin(GPIO_SPI_MOSI, spi_bus), -1);
+    if (SD.begin(cs, bus)) {
 #endif // ESP32
 #ifdef ESP8266
       ufsp = &SDFS;
@@ -240,8 +240,12 @@ void UfsCheckSDCardInit(void) {
 #ifdef ESP32
       AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_UFS "SDCard mounted (SPI bus%d) with %d kB free"), spi_bus +1, UfsInfo(1, 0));
 #endif // ESP32
+      sdcard_init = true;
+    } else {
+      AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_UFS "SDCard mount failed (SPI bus%d)"), spi_bus +1);
     }
   }
+
 #if defined(ESP32) && defined(SOC_SDMMC_HOST_SUPPORTED)     // ESP32 and SDMMC supported (not Esp32C3)
   // check if SDIO is configured
   else if (PinUsed(GPIO_SDIO_CLK) && PinUsed(GPIO_SDIO_CMD) && PinUsed(GPIO_SDIO_D0)) {
@@ -259,6 +263,11 @@ void UfsCheckSDCardInit(void) {
       // AddLog(LOG_LEVEL_DEBUG, "UFS: trying SDIO 1-bit clk=%i cmd=%i d0=%i", sdio_clk, sdio_cmd, sdio_d0);
       SD_MMC.setPins(sdio_clk, sdio_cmd, sdio_d0);
     }
+#if defined(SOC_GP_LDO_SUPPORTED) && defined(SOC_SDMMC_IO_POWER_EXTERNAL)
+    if (!LdoEnabled(4)) {
+      SD_MMC.setPowerChannel(4);  // SD card IO power if not set by command Ldo4 (deprecated)
+    }
+#endif
     if (SD_MMC.begin("/sd", !bit_4_mode /*mode 1 bit*/, false /*format_if_failed*/)) {    // mount under "/sd" to be consistent with SD SPI
       ufsp = &SD_MMC;
 
@@ -268,6 +277,7 @@ void UfsCheckSDCardInit(void) {
       if (ffsp) {ufs_dir = 1;}
       // make sd card the global filesystem
       AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_UFS "SDCard mounted (SDIO %i-bit) with %d kB free"), bit_4_mode ? 4 : 1, UfsInfo(1, 0));
+      sdcard_init = true;
     }
   }
 #endif
@@ -541,6 +551,16 @@ bool TfsRenameFile(const char *fname1, const char *fname2) {
 #define FILE_LOG_COUNT 16                // Number of log files (max 16 as four bits are reserved for index)
 #define FILE_LOG_NAME  "/log%02d"        // Log file name
 
+// Log goes to the SD card when one is mounted, otherwise to the flash (as now)
+FS *FileLogFs(void) {
+  return (UFS_TSDC == ufs_type) ? ufsp : ffsp;
+}
+
+// Free space of exactly that file system (UfsInfo type 0 = ufsp, 1 = ffsp)
+uint32_t FileLogFree(void) { 
+  return UfsInfo(1, (FileLogFs() == ufsp) ? 0 : 1);
+}
+
 void FileLoggingAsync(bool refresh) {
   static uint32_t index = 1;             // Rotating log buffer entry pointer
 
@@ -554,9 +574,9 @@ void FileLoggingAsync(bool refresh) {
   uint32_t log_file_idx = Settings->mbflag2.log_file_idx;       // 0..15
   for (uint32_t retry = 0; retry <= 1; retry++) {
     snprintf_P(fname, sizeof(fname), PSTR(FILE_LOG_NAME), log_file_idx +1);  // /log01
-    file = ffsp->open(fname, "a");       // Append to existing log file
+    file = FileLogFs()->open(fname, "a");  // Append to existing log file
     if (!file) { 
-      file = ffsp->open(fname, "w");     // Make new log file
+      file = FileLogFs()->open(fname, "w");  // Make new log file
       if (!file) { 
         Settings->filelog_level = 0;     // [FileLog] disable
         AddLog(LOG_LEVEL_INFO, PSTR("FLG: Logging disabled. Save failed"));
@@ -564,7 +584,7 @@ void FileLoggingAsync(bool refresh) {
       }
     }
 
-    bool fs_full = (UfsFree() < FILE_LOG_FREE);
+    bool fs_full = (FileLogFree() < FILE_LOG_FREE);
     if (!fs_full && (file.size() < (FILE_LOG_SIZE * 1000))) { break; }
 
     file.close();
@@ -596,12 +616,12 @@ void FileLoggingAsync(bool refresh) {
       uint32_t idx = log_file_idx;       // Next log file index
       do {                               // Need free space around FILE_LOG_SIZE so find oldest log file(s) and remove it
         snprintf_P(fname, sizeof(fname), PSTR(FILE_LOG_NAME), idx +1);
-        if (ffsp->remove(fname)) {       // Remove oldest (non-)sequential log file(s)
+        if (FileLogFs()->remove(fname)) {  // Remove oldest (non-)sequential log file(s)
           AddLog(LOG_LEVEL_DEBUG_MORE, PSTR("FLG: Delete file %s"), fname +1);  // Skip leading slash
         }
         idx++;
         if (idx >= FILE_LOG_COUNT) { idx = 0; }
-      } while ((UfsFree() < FILE_LOG_FREE) && (idx != last_log_file_idx));
+      } while ((FileLogFree() < FILE_LOG_FREE) && (idx != last_log_file_idx));
     }
   }
 
@@ -630,7 +650,7 @@ void FileLoggingDelete(void) {
   char fname[14];
   for (uint32_t idx = 0; idx < FILE_LOG_COUNT; idx++) {
     snprintf_P(fname, sizeof(fname), PSTR(FILE_LOG_NAME), idx +1);
-    ffsp->remove(fname);                 // Remove all log file(s)
+    FileLogFs()->remove(fname);          // Remove all log file(s)
   }
   Settings->mbflag2.log_file_idx = 0;
   AddLog(LOG_LEVEL_INFO, PSTR("FLG: Log files deleted"));
@@ -1111,29 +1131,81 @@ void UFSList(void) {
 * by default, it also enables cors on the webserver - this allows you to have 
 * a website external to TAS which can access the files, else the browser refuses.
 */
-#include "detail/RequestHandlersImpl.h"
+#ifdef ESP32
+#include "detail/mimetable.h"
 
 //#define SERVING_DEBUG
 
-// class to allow us to request auth when required.
-// StaticRequestHandler is in the above header
-class StaticRequestHandlerAuth : public StaticRequestHandler {
+// Static file handler that requests auth when required.
+// Derives from RequestHandler: including "detail/RequestHandlersImpl.h" (for StaticRequestHandler)
+// a second time gives multiple definitions of RequestHandler::addMiddleware() and others at link time.
+class StaticRequestHandlerAuth : public RequestHandler {
 public:
-    StaticRequestHandlerAuth(FS& fs, const char* path, const char* uri, const char* cache_header, bool requireAuth):
-      StaticRequestHandler(fs, path, uri, cache_header)
+    StaticRequestHandlerAuth(FS& fs, const char* path, const char* uri, bool requireAuth):
+      _fs(fs), _uri(uri), _path(path), _requireAuth(requireAuth)
     {
-      _requireAuth = requireAuth;
+      File f = fs.open(path);
+      _isFile = (f && (!f.isDirectory()));
+      _baseUriLength = _uri.length();
     }
 
+    bool canHandle(HTTPMethod requestMethod, const String& requestUri) override {
+      if (requestMethod != HTTP_GET) { return false; }
+      if ((_isFile && requestUri != _uri) || !requestUri.startsWith(_uri)) { return false; }
+      return true;
+    }
+
+    bool canHandle(WebServer& server, HTTPMethod requestMethod, const String& requestUri) override {
+      (void)server;
+      return canHandle(requestMethod, requestUri);
+    }
+
+    // True if path contains a "." or ".." segment (slash-delimited)
+    static bool containsDotSegment(const String& path) {
+      int start = 0;
+      int len = path.length();
+      while (start <= len) {
+        int slash = path.indexOf('/', start);
+        int end = (slash < 0) ? len : slash;
+        int seg = end - start;
+        if ((1 == seg || 2 == seg) && ('.' == path[start]) && ((1 == seg) || ('.' == path[start + 1]))) { return true; }
+        if (slash < 0) { break; }
+        start = slash + 1;
+      }
+      return false;
+    }
+
+    static String getContentType(const String& path) {
+      char buff[sizeof(mime::mimeTable[0].mimeType)];
+      // Check all entries but last one for match, return if found
+      for (size_t i = 0; i < mime::maxType - 1; i++) {
+        strcpy_P(buff, mime::mimeTable[i].endsWith);
+        if (path.endsWith(buff)) {
+          strcpy_P(buff, mime::mimeTable[i].mimeType);
+          return String(buff);
+        }
+      }
+      // Fall-through and just return default type
+      strcpy_P(buff, mime::mimeTable[mime::maxType - 1].mimeType);
+      return String(buff);
+    }
+
+    FS& _fs;
+    String _uri;
+    String _path;
+    size_t _baseUriLength;
+    bool _isFile;
     bool _requireAuth;
+
 
     // we replace the handle method, 
     // and look for authentication only if we would serve the file.
     // if we check earlier, then we will reject as unauth even though a later
     // handler may be public, and so fail to serve public files.
-    bool handle(WebServer& server, HTTPMethod requestMethod, String requestUri) override {
-        if (!canHandle(requestMethod, requestUri))
+    bool handle(WebServer& server, HTTPMethod requestMethod, const String& uri) override {
+        if (!canHandle(server, requestMethod, uri))
             return false;
+        String requestUri(uri);
 
         //log_v("StaticRequestHandler::handle: request=%s _uri=%s\r\n", requestUri.c_str(), _uri.c_str());
 #ifdef SERVING_DEBUG
@@ -1148,7 +1220,13 @@ public:
               requestUri += "index.htm";
 
             // Append whatever follows this URI in request to get the file path.
-            path += requestUri.substring(_baseUriLength);
+            // Reject "." and ".." segments (also percent-encoded) so the request can't escape the served folder
+            String relative = requestUri.substring(_baseUriLength);
+            if (containsDotSegment(relative) || containsDotSegment(WebServer::urlDecode(relative))) {
+              AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_UFS "reject path %s"), requestUri.c_str());
+              return false;
+            }
+            path += relative;
         }
 #ifdef SERVING_DEBUG
         AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_UFS "::handle: path=%s, isFile=%d"), path.c_str(), _isFile);
@@ -1157,10 +1235,10 @@ public:
 
         // look for gz file, only if the original specified path is not a gz.  So part only works to send gzip via content encoding when a non compressed is asked for
         // if you point the the path to gzip you will serve the gzip as content type "application/x-gzip", not text or javascript etc...
-        if (!path.endsWith(FPSTR(mimeTable[gz].endsWith)) && !_fs.exists(path))  {
-            String pathWithGz = path + FPSTR(mimeTable[gz].endsWith);
+        if (!path.endsWith(FPSTR(mime::mimeTable[mime::gz].endsWith)) && !_fs.exists(path))  {
+            String pathWithGz = path + FPSTR(mime::mimeTable[mime::gz].endsWith);
             if(_fs.exists(pathWithGz))
-                path += FPSTR(mimeTable[gz].endsWith);
+                path += FPSTR(mime::mimeTable[mime::gz].endsWith);
         }
 
         File f = _fs.open(path, "r");
@@ -1175,12 +1253,9 @@ public:
 #ifdef SERVING_DEBUG
           AddLog(LOG_LEVEL_ERROR, PSTR(D_LOG_UFS "serv of %s denied"), requestUri.c_str());
 #endif          
-          server.requestAuthentication();
+          Webserver->requestAuthentication();   // TasmotaWebServer Basic auth, avoids linking Digest auth
           return true;
         }
-
-        if (_cache_header.length() != 0)
-            server.sendHeader("Cache-Control", _cache_header);
 
 #ifdef SERVING_DEBUG
         AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_UFS "::handler sending"));
@@ -1196,12 +1271,11 @@ public:
         uint32_t cnt = 0;
         while (f.available()) {
           bread = f.read(buff, sizeof(buff));
-          cnt += bread;
 #ifdef SERVING_DEBUG
           //AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_UFS "::handler sending %d/%d"), cnt, flen);
 #endif          
-          uint32_t bw = download_Client.write((const char*)buff, bread);
-          if (!bw) { break; }
+          if (!WSClientWrite(download_Client, buff, bread)) { break; }
+          cnt += bread;
           yield();
         }
 #ifdef SERVING_DEBUG
@@ -1225,6 +1299,72 @@ public:
     }
 };
 
+#else  // ESP8266
+
+// On ESP8266 RequestHandler is a class template, so the handler above does not
+// compile here. The core ships its own StaticRequestHandler (it resolves a
+// directory request to index.htm(.gz) / index.html(.gz)); we extend it with the
+// standard Tasmota authentication and with the same ".."-rejection as above.
+using CoreStaticHandler = esp8266webserver::StaticRequestHandler<WiFiServer>;
+
+class StaticRequestHandlerAuth : public CoreStaticHandler {
+public:
+    StaticRequestHandlerAuth(FS& fs, const char* path, const char* uri, bool requireAuth):
+      CoreStaticHandler(fs, path, uri, nullptr), _requireAuth(requireAuth)
+    {
+    }
+
+    // True if path contains a "." or ".." segment (slash-delimited)
+    static bool containsDotSegment(const String& path) {
+      int start = 0;
+      int len = path.length();
+      while (start <= len) {
+        int slash = path.indexOf('/', start);
+        int end = (slash < 0) ? len : slash;
+        int seg = end - start;
+        if ((1 == seg || 2 == seg) && ('.' == path[start]) && ((1 == seg) || ('.' == path[start + 1]))) { return true; }
+        if (slash < 0) { break; }
+        start = slash + 1;
+      }
+      return false;
+    }
+
+    // Same path resolution as the core's StaticRequestHandler::handle(), so that
+    // we only ask for auth if we would really serve a file. If we asked earlier,
+    // a miss would answer 401 instead of falling through to a later handler.
+    bool WouldServe(String requestUri) {
+      if (_isFile) { return true; }
+      if (requestUri.endsWith("/")) { requestUri += "index.htm"; }
+      String path(_path);
+      path += requestUri.substring(_baseUriLength);
+      if (!_fs.exists(path) && !_fs.exists(path + ".gz") && path.endsWith(".htm")) { path += "l"; }
+      return (_fs.exists(path) || _fs.exists(path + ".gz"));
+    }
+
+    bool handle(ESP8266WebServer& server, HTTPMethod requestMethod, String requestUri) override {
+      if (!canHandle(requestMethod, requestUri)) { return false; }
+
+      // Reject "." and ".." segments (also percent-encoded) so the request can't escape the served folder
+      String relative = requestUri.substring(_baseUriLength);
+      if (containsDotSegment(relative) || containsDotSegment(ESP8266WebServer::urlDecode(relative))) {
+        AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_UFS "reject path %s"), requestUri.c_str());
+        return false;
+      }
+
+      if (_requireAuth && WouldServe(requestUri) && !WebAuthenticate()) {
+        server.requestAuthentication();   // Basic auth, as everywhere else in Tasmota
+        return true;
+      }
+
+      return CoreStaticHandler::handle(server, requestMethod, requestUri);
+    }
+
+protected:
+    bool _requireAuth;
+};
+
+#endif  // ESP32
+
 void UFSServe(void) {
   bool result = false;
   if (XdrvMailbox.data_len > 0) {
@@ -1235,12 +1375,11 @@ void UFSServe(void) {
       if (Webserver) { // fail if no Webserver yet.
         StaticRequestHandlerAuth *staticHandler;
         if (noauth && *noauth == '1'){
-          staticHandler = new StaticRequestHandlerAuth(*ffsp, fpath, url, (char *)nullptr, false);
+          staticHandler = new StaticRequestHandlerAuth(*ffsp, fpath, url, false);
         } else {
-          staticHandler = new StaticRequestHandlerAuth(*ffsp, fpath, url, (char *)nullptr, true);
+          staticHandler = new StaticRequestHandlerAuth(*ffsp, fpath, url, true);
         }
         if (staticHandler) {
-          //Webserver->serveStatic(url, *ffsp, fpath);
           Webserver->addHandler(staticHandler);
           Webserver->enableCORS(true);
           result = true;
@@ -1276,6 +1415,41 @@ void UFSRun(void) {
 \*********************************************************************************************/
 
 #ifdef USE_WEBSERVER
+
+#ifdef USE_CUSTOM_FAVICON
+// Default Tasmota favicon as lossless WebP (78 bytes, pixel exact vs the 198-byte ICO)
+static const uint8_t kFaviconDefault[] PROGMEM = {
+  0x52, 0x49, 0x46, 0x46, 0x46, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+  0x56, 0x50, 0x38, 0x4C, 0x39, 0x00, 0x00, 0x00, 0x2F, 0x0F, 0xC0, 0x03,
+  0x00, 0x85, 0x83, 0x36, 0x92, 0x1C, 0xC9, 0xFC, 0x49, 0xD7, 0x87, 0xDE,
+  0xFD, 0x80, 0x20, 0xA2, 0xFF, 0x13, 0xD0, 0xA6, 0x7B, 0xB8, 0xA2, 0xB8,
+  0xA0, 0x8A, 0x03, 0x4D, 0x06, 0x15, 0x15, 0x15, 0x65, 0x16, 0x51, 0x44,
+  0x14, 0x8A, 0xDE, 0xA2, 0x54, 0x5A, 0x69, 0xFE, 0x81, 0xE5, 0x10, 0x6F,
+  0x74, 0x5E, 0x5D, 0xD3, 0x06, 0x00
+};
+
+void UfsServeFavicon(void) {
+  if (ffsp) {
+    File file = ffsp->open("/favicon.ico", UFS_FILE_READ);
+    if (file && !file.isDirectory()) {
+      WiFiClient client = Webserver->client();
+      Webserver->setContentLength(file.size());
+      Webserver->send(200, PSTR("image/x-icon"), "");
+      uint8_t buff[256];
+      while (file.available()) {
+        size_t len = file.read(buff, sizeof(buff));
+        if (!len || !WSClientWrite(client, buff, len)) { break; }
+        yield();
+      }
+      file.close();
+      client.stop();
+      return;
+    }
+    if (file) { file.close(); }
+  }
+  Webserver->send_P(200, PSTR("image/webp"), (const char*)kFaviconDefault, sizeof(kFaviconDefault));
+}
+#endif  // USE_CUSTOM_FAVICON
 
 const char UFS_WEB_DIR[] PROGMEM =
   "<p></p><form action='ufsd' method='get'><input type='hidden' name='download' value='%s' /> <button>%s</button></form>";
@@ -1364,6 +1538,7 @@ const char HTTP_EDITOR_FORM_END[] PROGMEM =
 // This wrapper ensures upload_file_type is always set before entering the
 // shared upload handler.
 void HandleUploadUFSLoop(void) {
+  if (!WebAuthenticate()) { return; }
   if (!HttpCheckPriviledgedAccess(false)) { return; }
 
   Web.upload_file_type = UPL_UFSFILE;
@@ -1373,7 +1548,7 @@ void HandleUploadUFSLoop(void) {
 void HandleUploadUFSDone(void) {
   if (!HttpCheckPriviledgedAccess()) { return; }
 
-  HTTPUpload& upload = Webserver->upload();
+  Web.upload_file_type = UPL_NONE;
 
   AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_HTTP D_UPLOAD_DONE));
 
@@ -1557,14 +1732,14 @@ void UfsListDir(char *path, uint8_t depth) {
         for (uint8_t cnt = 0; cnt<depth; cnt++) {
           *cp++ = '-';
         }
+        snprintf(cp, sizeof(name) - (cp - name), format, ep);
 
         String pp_escaped_string = UrlEscape(pp);
         String ep_escaped_string = UrlEscape(ep);
         const char* ppe = pp_escaped_string.c_str();    // this can't be merged on a single line otherwise the String object can be freed
         const char* epe = ep_escaped_string.c_str();
-        sprintf(cp, format, ep);
 #ifdef GUI_TRASH_FILE
-        char delpath[128+UFS_FILENAME_SIZE];
+        char delpath[128+UFS_FILENAME_SIZE+(2*strlen(ppe))];
         ext_snprintf_P(delpath, sizeof(delpath), UFS_FORM_SDC_HREFdel, ppe, epe, ppe[0]?ppe:"/");
 #else
         char delpath[2] = " ";
@@ -1652,8 +1827,7 @@ uint8_t UfsDownloadFile(char *file) {
   uint32_t cnt = 0;
   while (download_file.available()) {
     bread = download_file.read(buff, sizeof(buff));
-    uint32_t bw = download_Client.write((const char*)buff, bread);
-    if (!bw) { break; }
+    if (!WSClientWrite(download_Client, buff, bread)) { break; }
     cnt++;
     if (cnt > 7) {
       cnt = 0;
@@ -1727,8 +1901,7 @@ void download_task(void *path) {
     uint32_t bread;
     while (download_file.available()) {
       bread = download_file.read(buff, DOWNLOAD_SIZE);
-      uint32_t bw = download_Client.write((const char*)buff, bread);
-      if (!bw) { break; }
+      if (!WSClientWrite(download_Client, buff, bread)) { break; }
     }
     free(buff);
   }
@@ -1994,6 +2167,9 @@ bool Xdrv50(uint32_t function) {
       Webserver->on("/ufsd", UfsDirectory);
       Webserver->on("/ufsu", HTTP_GET, UfsDirectory);
       Webserver->on("/ufsu", HTTP_POST, HandleUploadUFSDone, HandleUploadUFSLoop);
+#ifdef USE_CUSTOM_FAVICON
+      Webserver->on("/favicon.ico", HTTP_GET, UfsServeFavicon);
+#endif
 #ifdef GUI_EDIT_FILE
       Webserver->on("/ufse", HTTP_GET, UfsEditor);
       Webserver->on("/ufse", HTTP_POST, UfsEditorUpload);

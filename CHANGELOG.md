@@ -1,39 +1,291 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
-## [Unreleased] - Development
+## [Released]
 
-## [15.6.0.1]
+## [16.1.0] 20261217
+- Release Tim
+
+## [16.0.0.8] 20261217
+### Added
+- Support for MCP41U83 10-bit digital potentiometer (#25397)
+- MQTT OTA FileUpload to minimal/saveboot if enabled with `#define USE_MQTT_FILE_MINIMAL`, disabled by default (#25399)
+- ESP8266 command `UfsServe` support if enabled with `#define UFILESYS_STATIC_SERVING`, disabled by default (#25401)
+- SPS30 serial protocol (SHDLC) if enabled with `#define USE_SPS30_SHDLC`, disabled by default (#25326)
+- Berry `ULP.uart_init()` to configure the LP UART on ESP32-C6 (#25408)
+- Command `VRelay <0..32>` to add virtual relays to be used by rules, scripts and berry as trigger (#25380)
+
+### Changed
+- ESP8266 platform update from 2026.11.00 to 2026.12.00 (#25395)
+- ESP32 Platform from 2026.11.51 to 2026.12.50, Framework (Arduino Core) v3.3.12-3 and IDF v5.5.5 (#25395)
+- GPIOViewer from v1.7.0 to v1.8.0
+- Zigbee serial receive buffer size user configurable with `#define ZIGBEE_SERIAL_RX_BUFFER`, default is 256 (#25413)
+- WiFi retry restart user configurable with `#define WIFI_MAX_RETRY_RESTART`, default is 100 (#25412)
+- ESP32 BLE start without a network connection user configurable with `#define BLE_ESP32_NO_NETWORK_START_SEC`, disabled by default (#25414)
+- ADS1115 optimized driver and removed extensive waiting. (#25405)
+- ESP32 make ntp poll asynchronous (#25411)
+- LoRa put radio into sleep before DeepSleep (#25417)
+
+### Fixed
+- MiEL HVAC offer air direction only while i-See control is active (#25396)
+- ESP32 uninitialized relay GPIOs after restart (#25402)
+- LoRaWan bridge deaf radio after downlinks and rejected rejoin due to repeated JoinNonce (#25407)
+- CommandsReady() with USE_UFILESYS enabled (#25404)
+- Thermostat divide by zero in ramp-up gradient (#25409)
+- Ping result lost when a rule starts a ping from a Ping result (#25403)
+- Goodix GT9xx touch I2C address selection on reset (#25415)
+
+## [16.0.0.7] 20261210
+### Added
+- Matter `MtrUpdate` accepts values with units for Temperature, Humidity, Pressure, Illuminance and HVAC (#25322)
+- TLS handshake timeout configurable (#25309)
+- Support for ESP32-S31
+- TasMesh keep known nodes reachable when MeshBroker is run again (#25352)
+- Extend command `GPIO` with more different display options
+- ESP8266 WebUI HTTP/1.1 keep-alive with `#define USE_WEBSERVER_KEEPALIVE`, disabled by default (#25363)
+- Range Extender allow Ethernet as the uplink on ESP32, add command `RgxEthernet 0/1` (#25354)
+- Optional filesystem favicon `/favicon.ico` with `#define USE_CUSTOM_FAVICON` (#25385)
+
+### Changed
+- ESP32 compile NimBLE lib only when needed (#25330)
+- Modify command args in settings.json for upload port
+- GPIO pin definitions for new camera models
+- BLE EQ3-TRV handle button and wheel events (#25358)
+- BLE EQ3-TRV publish button and wheel events (#25379)
+- BLE improve scan state handling and command responses (#25378)
+
+### Fixed
+- Removed migration steps from v9.1.0 to v9.5.0.9 as regression from v16.0.0.3 (#25286)
+- Flowratemeter usage on ESP32 (#25334)
+- Filelog correct filesystem use and checks if both flash and SDCard is present (#25208)
+- SDCard detection on systems using berry to control SDCard power supply (#25208)
+- SML ESP32 memory leak when serial mode is changed with sml(-1 ...) (#25327)
+- Matter bridge remote Relay + Power always reporting OFF (#25328)
+- WebUI incomplete or corrupt HTTP responses after a short TCP write (#25335)
+- Berry `USE_BERRY_IRAM` no longer consumes internal heap on ESP32-S3 and other unified-RAM targets (#25334)
+- LVGL FreeType fonts allocate memory in PSRAM instead of internal RAM (#25345)
+- Berry console failing silently on code larger than about 2KB (#25346)
+- TasMesh forward commands from the broker to the nodes again, regression from v15.4.0.2 (#25342)
+- TasMesh do not publish the log of a node as MQTT (#25349)
+- TasMesh do not run on the broker a command that is too long for its node (#25351)
+- Rules MQTT event exception on `Subscribe` or `Unsubscribe`
+- ESP32 Shutter compilation without `USE_ENERGY_SENSOR` (#25356)
+- ESP8266 OTA update corrupted by quick power cycle counter reset just after upload (#25369)
+- WebUI upload refused after a previous upload was cut off (#25367)
+- MiEL HVAC temperatures below 0 C wrapping to about 127 C (#25368)
+- MQTT 3.1.1 connection kept open after a short TCP write, causing broker `malformed packet` (#25364)
+- QPC settings erase did not remove LastKnownGood file
+- Berry `tasmota.yield()` not feeding the watchdog and timeout lost after a nested Berry call (#25377)
+- MQTT connect waiting the full `MqttTimeout` after a short CONNECT write (#25387)
+- ESP32 initial I2C timeout on restart (#25384)
+- PAJ7620 gesture sensor not being detected after a cold boot (power-up) (#25388)
+- PCF8574 Mode 1 out-of-bounds access and configuration handling (#25390)
+- MiEL HVAC set the vertical vane to auto for AirDirection and restore the vanes on off (#25391)
+- ESP32 fix boot loop in delay() with toolchain 15.3 (follow-up #25237) (#25393)
+
+## [16.0.0.6] 20261120
+### Added
+- Add support for drivers and sensors up to 159
+- Berry `crypto.SHA384` hash class (#25311)
+
+### Changed
+- Allow larger AsyncHttpClientLight response bodies (#25291)
+
+## [16.0.0.5] 20261119
+### Added
+- IR receive optional check every loop (`#define IR_RCV_IN_LOOP`)  and configurable save buffer (`#define IR_FULL_RCV_SAVE_BUFFER`) (#25268)
+- MQTT optional FileDownload and FileUpload transferring a file system file (`#define USE_UFILESYS_MQTT`) (#25278)
+- Matter Boolean State StateChange event for Contact, Rain and Water Leak sensors (#25286)
+- TLS support for SHA384 and Letsencrypt Root X2 CA (#25302)
+- Zigbee support EZSP V13 (#25225)
+
+### Breaking Changed
+- Matter lights Level Control MinLevel 1 and On/Off behavior aligned with Matter 1.6.1 (#25279)
+
+### Changed
+- ESP32 Platform from 2026.11.50 to 2026.11.51, Framework (Arduino Core) from v3.3.12-2 to v3.3.12-3 and IDF v5.5.5 (#25275)
+- JPEGDEC library from v1.8.4 to v1.8.5 (#25282)
+- Matter cluster and device type revisions aligned with Matter 1.6.1, fixed ReachableChanged for MQTT (#25292)
+
+### Fixed
+- GPIOViewer fails to execute, regression from platform 2026.11.50 with Framework v3.3.12-2 (#25275)
+- Display palette colors on monochrome universal displays (#25260)
+- TasMesh and WizMote ESP-NOW support for IDF v5.5.5 (#25289)
+- Matter Fan advertising the unsupported Auto mode (#25293)
+- Matter Air Quality PM1, PM2.5 and PM10 reported in ppm instead of µg/m³, and TVOC in ppm instead of ppb (#25294)
+- Matter MRP sending unacknowledged messages 7 times instead of 5 (#25295)
+- Ethernet share SPI bus 1 with drivers already using it (#25299)
+- Configure Wi-Fi page hang when the Wi-Fi scan cannot start (#25267)
+- OpenTherm no silent cooldown after a lost connection (default 0) (#25296)
+
+## [16.0.0.4] 20261115
+### Added
+- Device location and local pose with commands `Location`, `LocationRot`, `LocationScale`, `LocationClear` and `SetOption166` stored as JSON in file system or packed in ESP8266 settings (#25244)
+- Berry `tasmota.wakeup_cause()` mapped to `esp_sleep_get_wakeup_cause()` (#25251)
+- GPIOViewer labels to GPIOs using web app v2.3.4 (#25257)
+
+### Changed
+- OpenTherm use RMT on ESP32, add command `ot_report` (#25254)
+
+### Fixed
+- AHT20/AHT30 stale readings when used with deep sleep, with optional `#define USE_AHT_DIAG` (#25258)
+
+## [16.0.0.3] 20261113
+### Added
+- Matter Doorbell (0x0148) device type mapped to a Button, with fabric-scoped Binding storage (Chime client not yet implemented) (#25187)
+
+### Changed
+- ESP8266 platform update from 2026.10.00 to 2026.11.00 (#25097)
+- ESP32 Platform from 2026.10.50 to 2026.11.50, Framework (Arduino Core) from v3.3.12-1 to v3.3.12-2 and IDF v5.5.5 (#25097)
+
+### Fixed
+- Function `subStr()` possible buffer overflow
+
+### Removed
+- Support for migration from versions below v9.1
+
+## [16.0.0.2] 20261108
+### Added
+- ESP32 `PsrMode` displaying whether PSRAM is `QIO`/`OPI` (#25213)
+- BME680 IAQ (air quality index) to BMP sensor driver (#25175)
+
+### Breaking Changed
+- Reduce max number of ZCDimmer PWM channels to 5 due to allocated persistent data size (#25222)
+
+### Changed
+- ESP8266 platform update from 2026.09.00 to 2026.10.00 (#25196)
+- ESP32 Platform from 2026.09.50 to 2026.10.50, Framework (Arduino Core) from v3.3.12 to v3.3.12-1 and IDF v5.5.5 (#25196)
+- OTA give up on a stalled OTA after 30 s, not 300 reads (#25177)
+- BLE EQ3-TRV avoid sending of empty status (#25182)
+- GUI allow `;` or `{` in a password saved from the settings page (#25184)
+- ESP32 web login uses own Basic auth instead Arduino (#25210)
+- Refactor JPEG size retrieval function (#25226)
+
+### Fixed
+- ESP32 `UfsServe` (`UFILESYS_STATIC_SERVING`) compilation, and reject `..` in served paths (#25211)
+- ESP32 `Restart -1` fails to crash (#25223)
+- OTA and file upload security issue
+- MiEL HVAC Modbus mirror total energy to holding register 40027 (#25214)
+- Missing NUL terminator for stored `ModbusBridgeSend` command data (#25218)
+- Matter event EpochTimestamp sent as seconds instead of milliseconds, using new Berry `tasmota.rtc_utc_ms()` (#25234)
+- TuyaV1 and TuyaV2 out-of-bounds accessing `tuya_fnid_map[]` (#25222)
+
+## [16.0.0.1] 20261031
+### Added
+- Support MAC OUI wildcard for command MI32Keys in case multiple devices use same bindkey like IoTorero: `mi32keys 0C3D5EFFFFFF=48656c6c6f204254486f6d65210d0a00`
+- uDisplay support for SPI QSPI displays (#25156)
+- LVGL/HASPmota visual touch pointer (dot under finger) (#25158)
+- LVGL add logging before crash when heap allocation fails (#25170)
+- BLE timeout and eQ3 TRV enhancements (#25173)
+- TuyaMCU pace outgoing frames so the MCU is never written to back-to-back (#25151)
+- Heap Map optional feature fur detailed memory usage at boot (#25186)
+
+### Breaking Changed
+- BTHome un-reverse MAC address usage for command `MI32Keys` to make it consistent
+
+### Changed
+- HttpClientLight keep read timeouts longer than 65 s (#25180)
+
+### Fixed
+- Security issues caused by buffer overflows
+- MiEL HVAC Modbus no response timeouts now serves the RS485 slave from its own task (#25157)
+- ESP32 `PWMFrequency` < 8 result in WDT exception after restart (#25155)
+- LVGL Panel extension crash (#25165)
+- LVGL Panel improved click handling (#25171)
+- LVGL touch more responsive (#25172)
+- VEML7700 lux/white rounding, add new command (#25150)
+- WifiManager name the setup AP as it is turned on (#25169)
+- Berry `lv.start()` raises an error instead of crashing when the display can't start (#25193)
+- ESP32-S3 RGB display permanent image shift after flash writes, DMA sync guard (#25194)
+- SML ESP8266 serial mode (#25201)
+- MPR121 sizeof (#25203)
+- ESP32 steady 38 kHz IR carrier (fixes #25168) (#25176)
+- DisplayText [pN] command now works when followed by another [pN] (#25188)
+- Boot loop when using a literal WIFI_DEFAULT_HOSTNAME (#25205)
+- Wireguard reconnect when a dynamic DNS `Endpoint` changes IP (#25204)
+- WebAsync rare crash and race conditions (#25209)
+
+## [16.0.0] 20261016
+- Release Theo
+
+## [15.6.0.3] 20261016
+### Added
+- LVGL option to prefer PSRAM for draw buffers using bit 5 (0x20) of `:B` in display.ini (#25120)
+- Matter support for Light RBG+CT (5 channels) and refactoring of lights
+- Initial support for ESP32-S31 (#25130)
+- Matter Wi-Fi Network Diagnostics cluster (BSSID, security, Wi-Fi version, channel, RSSI) (#25126)
+- Berry `tasmota.wifi()` reports `channel`, `security` and `phy` (#25126)
+- Initial support for ESP32-C61 (#25135)
+
+### Changed
+- LVGL library from v9.5.0 to v9.6.0 (#25144)
+
+### Fixed
+- Unauthenticated UFS writes on web password enabled systems
+- Display dsi dma2d psram buffers (#24949)
+- Matter MQTT subscription when Matter is disabled (#25140)
+- HttpClientLight time out reading a body when the server goes silent (#25139)
+- AsyncHttpClientLight finish a chunked body at the empty line after the last chunk (#25142)
+- Berry webclient.connected() was implemented but not exposed (#25145)
+
+## [15.6.0.2] 20261008
+### Added
+- DALI-2 push button bindings to control gear targets with command `DaliBind` (toggle, on, off, up, down) (#25073)
+- Matter Electrical Power Measurement cluster to On/Off Plug-in Unit (#24922)
+- Matter Soil Sensor device type with Soil Measurement cluster (Matter 1.6.0) (#25088)
+- Matter physical and virtual Garage Door device types with Closure Control cluster (Matter 1.6.0) (#25089)
+- OpenTherm support the second heating circuit (CH2) (#25098)
+- Command `HwDump` to dump detailed hardware GPIO configuration (#25111)
+- BLE EQ3-TRV encryption support (#25113)
+
+### Changed
+- Shutter split `EnableEndStopTime` into `OpenEndStopTime` and `CloseEndStopTime` (#25020)
+- ESP8266 platform update from 2026.04.00 to 2026.09.00 (#25072)
+- ESP32 Platform from 2026.05.50 to 2026.09.50, Framework (Arduino Core) from v3.3.8 to v3.3.12 and IDF from v5.5.4.260407 to v5.5.5 (#25072)
+- IR accept raw data in JSON (#25077)
+- Matter update specs to 1.6.1 (to be used by AI) (#25083)
+- Refresh EQ3 web UI (#25105)
+- Disable CDC on esp-emu (#25112)
+
+### Fixed
+- Matter non-bridge endpoint topology (#25099)
+- MQTT false connected events when unconfigured (#25100)
+- PWM on CDC GPIO (#25106)
+
+## [15.6.0.1] 20260926
 ### Added
 - Support for GUI tooltip on touch media like phones and tablets
-- ESP32 MiEL HVAC Modbus RTU slave on a second RS485 port exposing all states and functions for PLC use with `#define USE_MIEL_HVAC_MODBUS_SLAVE` (#24982)
-- MiEL HVAC climate control panel on the web UI main page (mode, target temperature, fan, vanes, air direction) with live state (#24984)
+- ESP32 MiELHVAC Modbus RTU slave on a second RS485 port exposing all states and functions for PLC use with `#define USE_MIEL_HVAC_MODBUS_SLAVE` (#24982)
+- MiELHVAC climate control panel on the web UI main page (mode, target temperature, fan, vanes, air direction) with live state (#24984)
 - Support for TFA Dostmann Marbella 868MHz pool thermometer using a CC1101 (#24959)
 - Berry virtual button support
 - NeoPool AuxMode (#24998)
 - Berry `sortedmap` support for `json.dump` (#24999)
-
-### Breaking Changed
-
+- MiELHVAC Home Assistant MQTT discovery (#25027)
+- DALI-2 input device event messages (IEC 62386-103) from push buttons, occupancy and light sensors decoded and published for rules and MQTT (#25029)
+- DALI-2 control device commissioning and instance queries with commands `DaliDeviceScan` and `DaliDevice`  (#25029)
+- Support for MI32 Xiaomi Mi Body Composition Scale (MIBCS/MIBFS) (#25049)
+- MQTT 5.0 with focus on request/response (optional) (#25050)
+- RC522 throttle idle polling and add self-healing watchdog (#25052)
 
 ### Changed
 - BLE EQ3-TRV code refactoring (#24978)
 - BLE MI32 display icons instead of data lines. disable by removing `#define USE_SENSOR_ICON`
-- MiEL HVAC accepts `fan_only` as an alias for fan mode in `HVACSetMode` / `HVACSetHAMode` (Home Assistant) (#24992)
+- MiELHVAC accepts `fan_only` as an alias for fan mode in `HVACSetMode` / `HVACSetHAMode` (Home Assistant) (#24992)
+- Command `SetOption46 201..255` init wait 1 to 55 seconds instead of 2010 to 2550 msec (#25035)
+- MQTT connection closed before TCP retransmission could deliver a delayed PINGRESP, now tolerates 2 unanswered pings (#25067)
 
 ### Fixed
-- MiEL HVAC Modbus and CC1101 GPIO names shown as `MbsRelay ...` due to a duplicate entry in the GPIO name table (#24992)
-- MiEL HVAC Modbus length-based framing, queue writes, FC03 sensor mirror (#24993)
+- MiELHVAC Modbus and CC1101 GPIO names shown as `MbsRelay ...` due to a duplicate entry in the GPIO name table (#24992)
+- MiELHVAC Modbus length-based framing, queue writes, FC03 sensor mirror (#24993)
 - Zigbee deferred timer use after free, and the truncated backtrace that hid it (#24979)
-- Matter: fix autoconfiguration after configuration reset (#24997)
+- Matter autoconfiguration after configuration reset (#24997)
 - Berry rare register allocation bug (#25010)
 - Restore default hostname `%s` functionality using topic name only, regression from v15.4.0.2 (#24731)
-
-### Removed
-
-
-
-## [Released]
+- ESP32 release UART0 console when the template uses its pins (#25047)
+- WT32_ETH01 ethernet initialization (#25051)
+- Touch GT911 fix template (#25068)
+- Matter commissioning mDNS announcements (#25069)
 
 ## [15.6.0] 20260825
 - Release Sylvie
@@ -143,6 +395,7 @@ All notable changes to this project will be documented in this file.
 - MiElHVAC extend support of AirDirection control (#24675)
 - Command `SetOption [0..2]` to display SetOption values
 - Command `WcResolution 0..24` increasing camera max resolution from 14 to 24
+- Support for ESP32-P4R3 (#24677)
 
 ### Changed
 - ESP32 Platform from 2025.04.30 to 2026.04.50, Framework (Arduino Core) from v3.1.11 to v3.3.8 and IDF from v5.3.4.260127 to v5.5.4.260407 (#24676)

@@ -45,7 +45,7 @@ bool action(uint32_t&) { return false; }
 } }
 // Bind the driver to the test helper without redeclaring a host libc symbol.
 #define strlcpy TestStrlcpy
-#include "../../../tasmota/tasmota_xdrv_driver/xdrv_95_mt7697_remote.ino"
+#include "../../../tasmota/tasmota_xdrv_driver/xdrv_150_mt7697_remote.ino"
 #undef strlcpy
 
 int main() {
@@ -70,6 +70,6 @@ int main() {
   light_state.ct=154; NativeRemoteAction(2); assert(commands.back()=="CT 175");
   const auto n=commands.size(); NativeRemoteAction(6); NativeRemoteAction(0x020001);
   assert(commands.size()==n && NativeRemoteUnsupported==2); // No factory reset.
-  Xdrv95(FUNC_LOOP); assert(!NativeRemoteStarted); // No radio init before Wi-Fi.
+  Xdrv150(FUNC_LOOP); assert(!NativeRemoteStarted); // No radio init before Wi-Fi.
   puts("Remote lamp mappings: day/night, power, brightness, CT endpoints, 500 ms and unsupported actions pass");
 }

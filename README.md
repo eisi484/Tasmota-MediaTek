@@ -74,7 +74,8 @@ eFuses unchanged. See the installation guide before using build outputs.
 ## Relationship to upstream
 
 The port starts from Tasmota development commit
-`8a7e815f6de5ad3822e9f28dd06f72d442e90c6c`. Upstream history and attribution are
+`8a7e815f6de5ad3822e9f28dd06f72d442e90c6c` (15.6.0.1); Tasmota 16.1.0 has since been
+merged. Upstream history and attribution are
 retained. The original [upstream README](README.upstream.md), ESP-oriented build
 files and libraries remain for context; they do not describe MT7697 support.
 Report MediaTek-specific problems in this fork rather than upstream Tasmota.

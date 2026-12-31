@@ -124,6 +124,7 @@
 #define D_JSON_LIGHT "Light"
 #define D_JSON_LINK_COUNT "LinkCount"
 #define D_JSON_LOCAL_TIME "Local"
+#define D_JSON_LOCATION "Location"
 #define D_JSON_LOW "Low"
 #define D_JSON_MAC "Mac"
 #define D_JSON_MASK "Mask"
@@ -378,6 +379,10 @@
 #define D_CMND_TIMESTD "TimeStd"
 #define D_CMND_TIMEDST "TimeDst"
 #define D_CMND_ALTITUDE "Altitude"
+#define D_CMND_LOCATION "Location"
+#define D_CMND_LOCATIONROT "LocationRot"
+#define D_CMND_LOCATIONSCALE "LocationScale"
+#define D_CMND_LOCATIONCLEAR "LocationClear"
 #define D_CMND_LEDPOWER "LedPower"
 #define D_CMND_LEDSTATE "LedState"
 #define D_CMND_LEDMASK "LedMask"
@@ -411,6 +416,7 @@
 #define D_CMND_GLOBAL_TEMP "GlobalTemp"
 #define D_CMND_GLOBAL_HUM "GlobalHum"
 #define D_CMND_GLOBAL_PRESS "GlobalPress"
+#define D_CMND_VRELAY "VRelay"
 
 #define D_SO_WIFINOSLEEP "WifiNoSleep"
 
@@ -419,6 +425,7 @@
 #define D_CMND_TOUCH_THRES "TouchThres"
 #define D_CMND_TOUCH_NUM "TouchNum"
 #define D_CMND_CPU_FREQUENCY "CpuFrequency"
+#define D_CMND_LDO "Ldo"
 #endif  // ESP32
 
 // Commands xdrv_02_mqtt.ino
@@ -570,6 +577,7 @@
   #define D_JSON_IR_DATALSB "DataLSB"
   #define D_JSON_IR_HASH "Hash"
   #define D_JSON_IR_RAWDATA "RawData"
+  #define D_JSON_IR_FREQUENCY "Frequency"
   #define D_JSON_IR_REPEAT "Repeat"
   #define D_JSON_IR_CHANNEL "Channel"
 #define D_CMND_IRHVAC "IRHVAC"
@@ -783,7 +791,8 @@
 #define D_CMND_SHUTTER_FREQUENCY "Frequency"
 #define D_CMND_SHUTTER_BUTTON "Button"
 #define D_CMND_SHUTTER_LOCK "Lock"
-#define D_CMND_SHUTTER_ENABLEENDSTOPTIME "EnableEndStopTime"
+#define D_CMND_SHUTTER_OPENENDSTOPTIME "OpenEndStopTime"
+#define D_CMND_SHUTTER_CLOSEENDSTOPTIME "CloseEndStopTime"
 #define D_CMND_SHUTTER_INVERTWEBBUTTONS "InvertWebButtons"
 #define D_CMND_SHUTTER_PWMRANGE "PWMRange"
 #define D_CMND_SHUTTER_UNITTEST "UnitTest"
@@ -1006,6 +1015,7 @@ const char HTTP_SNS_PRESSURE[]      PROGMEM = "{s}%s "  D_PRESSURE            "{
 const char HTTP_SNS_SEAPRESSURE[]   PROGMEM = "{s}%s "  D_PRESSUREATSEALEVEL  "{m}%s "                          "%s{e}";
 const char HTTP_SNS_ANALOG[]        PROGMEM = "{s}%s "  D_ANALOG_INPUT      "%d{m}%d"                             "{e}";
 const char HTTP_SNS_ILLUMINANCE[]   PROGMEM = "{s}%s "  D_ILLUMINANCE         "{m}%d " D_UNIT_LUX                 "{e}";
+const char HTTP_SNS_S_ILLUMINANCE[] PROGMEM = "{s}%s "  D_ILLUMINANCE         "{m}%s " D_UNIT_LUX                 "{e}";
 const char HTTP_SNS_CO2[]           PROGMEM = "{s}%s "  D_CO2                 "{m}%d " D_UNIT_PARTS_PER_MILLION   "{e}";
 const char HTTP_SNS_CO2EAVG[]       PROGMEM = "{s}%s "  D_ECO2                "{m}%d " D_UNIT_PARTS_PER_MILLION   "{e}";
 const char HTTP_SNS_GALLONS[]       PROGMEM = "{s}%s "  D_TOTAL_USAGE         "{m}%s " D_UNIT_GALLONS             "{e}";

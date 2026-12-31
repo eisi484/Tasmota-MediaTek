@@ -25,10 +25,10 @@
  * through the console (HVACSet* commands), MQTT (SENSOR / HVACSettings) and a web control
  * panel on the main page.  Protocol reference:
  * https://muart-group.github.io/developer/it-protocol/
- * Compile with USE_MIEL_HVAC; GPIOs "MiEl HVAC Rx" / "MiEl HVAC Tx".
+ * Compile with USE_MIEL_HVAC, GPIOs "MiEl HVAC Rx" / "MiEl HVAC Tx".
  *
  * The web panel's Off button replaces the generic Tasmota power toggle, which is hidden
- * together with its ON/OFF state row; the POWER command and its MQTT / Home Assistant
+ * together with its ON/OFF state row, the POWER command and its MQTT / Home Assistant
  * state sync are unchanged.
  * --- Web control panel (USE_WEBSERVER) ---------------------------------------------------
  * Full climate panel on the main page: mode (Auto/Heat/Cool/Dry/Fan/Off), target
@@ -37,10 +37,17 @@
  * panel is refreshed in place on every web_refresh poll so it also follows changes made
  * from the IR remote / MQTT / console.
  *
+ * The small state table below the controls shows, in order, Room Temp, operation
+ * stage, compressor state, compressor frequency, power, energy, the error state
+ * (8000 shown as "no") and, last, Timer On/Off as a single "on-time/off-time" row
+ * (0x62 0x05, read-only, each side shown as "off" or as the clock time it fires
+ * at, the unit only reports minutes remaining, so this adds Tasmota's local
+ * clock).
+ *
  * A control change is written to sc_settings straight away, before the unit confirms with
  * the next 0x62 0x02, so the panel, the Modbus registers and SENSOR show the intent
  * instead of the stale pre-change state for ~1s, and HVACSettings / SENSOR are published
- * at that point; the unit's next report wins (and republishes) if it rejects the change.
+ * at that point, the unit's next report wins (and republishes) if it rejects the change.
  *
  * --- Modbus RTU slave (USE_MIEL_HVAC_MODBUS_SLAVE, ESP32) ---------------------------------
  * Optional second RS485 port that mirrors every driver state as read registers and maps
@@ -61,38 +68,177 @@
  *              RX stream resyncs byte-by-byte on a mismatch, replies wait the RTU
  *              turnaround silence and are dropped once the master has already re-polled -
  *              keeps a shared bus and rates above 9600 baud reliable
+ *   Task       the RS485 port is served by its own FreeRTOS task, so the slave keeps
+ *              answering while the main loop is blocked (WiFi / MQTT reconnect, flash
+ *              writes).  Reads come from a register snapshot the main loop refreshes
+ *              every ~25 ms and after every write.  Writes are executed by the main loop
+ *              (the task waits up to 150 ms for the result and returns the exception, if
+ *              any); if the main loop is stalled the write is acknowledged and applied
+ *              as soon as it runs again.  Snapshot older than 30 s -> exception 04
  *
  *   Addresses below are the raw 0-based protocol offset used on the wire, with the
- *   5-digit Modicon / PLC address in ().
+ *   5-digit Modicon / PLC address in ().  Every register is 16-bit.  Temperatures are
+ *   signed degC x10 (two's complement), so 215 = 21.5 C and 0xFFF6 = -1.0 C.  "raw" means
+ *   the code byte the unit itself uses, it is passed through untranslated.  Settings and
+ *   sensor registers read 0 until the unit has reported that block for the first time.
  *
- *   Input registers (FC04, 3xxxx), 16-bit, read-only live state:
- *     0x0000..0x0006 (30001..30007)  link / capability / feature flags
- *     0x0010..0x001a (30017..30027)  settings: power, mode, temp x10, fan, vane, widevane,
- *                                    prohibit, air direction, purifier, night mode, econocool
- *     0x0020..0x002a (30033..30043)  room / outdoor / set temperature x10, power W, energy,
- *                                    run time, compressor, remote temperature, clear time
- *     0x0030..0x003a (30049..30059)  timers and operation stage
- *     0x0040..0x0048 (30065..30073)  decoded capabilities and per-mode temperature limits
- *     0x0050..0x0053 (30081..30084)  diagnostics: requests, CRC errors, exceptions, RX overruns
- *     0x0054..0x0055 (30085..30086)  error state: BCD code (8000 = no error), two-char code
+ *   Input registers (FC04, 3xxxx), read-only live state
+ *   -----------------------------------------------------------------------------------
+ *   30001 0x0000  constant 1 (slave is alive)
+ *   30002 0x0001  connected to the unit: 0 no, 1 yes
+ *   30003 0x0002  capabilities read from the unit: 0 no, 1 yes
+ *   30004 0x0003  i-See sensor present: 0 no, 1 yes
+ *   30005 0x0004  energy metering present: 0 no, 1 yes (set once a non-zero power or
+ *                 energy value was seen)
+ *   30006 0x0005  temperature resolution: 0 whole degrees, 1 half degrees
+ *   30007 0x0006  remote temperature override active: 0 no, 1 yes
  *
- *   Holding registers (FC03 / FC06 / FC10, 4xxxx), 16-bit:
- *     0x0000..0x000e (40001..40015)  writable control - power, mode, temp x10, fan, vane,
- *                                    widevane, prohibit, air direction, purifier, night mode,
- *                                    econocool, HA mode, remote temp (0x7fff clears),
- *                                    remote-temp clear time, raw 0x42 byte; reads return
- *                                    the last written value
- *     0x000f..0x0017 (40016..40024)  read-only mirror of selected input registers, for
- *                                    FC03-only masters
- *     0x0018..0x0019 (40025..40026)  error state mirror (same as 0x0054..0x0055)
+ *   30017 0x0010  power: 0 off, 1 on
+ *   30018 0x0011  mode: 1 heat, 2 dry, 3 cool, 7 fan, 8 auto, 9 heat (i-See),
+ *                 10 dry (i-See), 11 cool (i-See)
+ *   30019 0x0012  set temperature x10
+ *   30020 0x0013  fan: 0 auto, 1 quiet, 2 speed 1, 3 speed 2, 5 speed 3, 6 speed 4
+ *   30021 0x0014  vane (vertical): 0 auto, 1..5 position, 7 swing
+ *   30022 0x0015  wide vane (horizontal): 1 left, 2 left middle, 3 center, 4 right middle,
+ *                 5 right, 6 left center, 7 right center, 8 split, 12 swing,
+ *                 128 i-See direction mode
+ *   30023 0x0016  remote prohibit: 0 off, 1 power, 2 mode, 3 mode+power, 4 temperature,
+ *                 5 temperature+power, 6 temperature+mode, 7 all
+ *   30024 0x0017  air direction (i-See): 0 even, 1 indirect, 2 direct, 3 off
+ *   30025 0x0018  air purifier: 0 off, 1 on
+ *   30026 0x0019  night mode: 0 off, 1 on
+ *   30027 0x001a  econocool: 0 off, 1 on
  *
- *   Coils (FC01 / FC05 / FC0F, 0xxxx):
- *     0 (00001) power, 1 (00002) purifier, 2 (00003) night mode, 3 (00004) econocool,
- *     4 (00005) clear remote-temp override (write 0)
- *   Discrete inputs (FC02, 1xxxx):
- *     0 (10001) connected, 1 (10002) capabilities valid, 2 (10003) compressor running,
- *     3 (10004) i-See sensor, 4 (10005) energy metering, 5 (10006) remote temp active,
- *     6 (10007) defrost
+ *   30033 0x0020  room temperature x10
+ *   30034 0x0021  outdoor temperature x10, 0x8000 when the unit has no outdoor sensor
+ *   30035 0x0022  set temperature x10 as reported with the room temperature
+ *   30036 0x0023  compressor: 0 off, 1 on
+ *   30037 0x0024  compressor frequency, Hz
+ *   30038 0x0025  instantaneous power, W
+ *   30039 0x0026  total energy, kWh x10 (the unit's 16-bit lifetime counter, wraps to 0
+ *                 after 6553.5 kWh, so keep a running total in the PLC)
+ *   30040 0x0027  operating time, upper 16 bits of the unit's 24-bit counter
+ *   30041 0x0028  operating time, lower 16 bits
+ *   30042 0x0029  remote temperature x10 (the value last written to 40013)
+ *   30043 0x002a  remote temperature auto-clear time, seconds
+ *   30044 0x002b  operating time, whole hours (from the same counter, limited to 65535)
+ *
+ *   30049 0x0030  timer mode: 0 none, 1 off timer, 2 on timer, 3 both
+ *   30050 0x0031  on timer set, minutes
+ *   30051 0x0032  off timer set, minutes
+ *   30052 0x0033  on timer remaining, minutes
+ *   30053 0x0034  off timer remaining, minutes
+ *   30057 0x0038  stage operation: 0 normal, 1 service, 2 defrost, 4 preheat, 8 standby
+ *                 (3, 5, 6, 7 are not identified)
+ *   30058 0x0039  stage fan: 0 off, 1..5 speed, 6 quiet
+ *   30059 0x003a  stage mode: 0 direct, 1 auto fan, 2 auto heat, 3 auto cool, 4 auto leader
+ *
+ *   30065 0x0040  capabilities valid: 0 no, 1 yes (all registers below read 0 until then)
+ *   30066 0x0041  capability bits: bit0 heat, bit1 dry, bit2 fan mode, bit3 vertical vane,
+ *                 bit4 vane swing, bit5 fan auto, bit6 outdoor temperature,
+ *                 bit7 run state, bit8 external (remote) temperature, bit9 installer
+ *   30067 0x0042  number of fan speeds
+ *   30068 0x0043  cool/dry minimum set temperature x10
+ *   30069 0x0044  cool/dry maximum set temperature x10
+ *   30070 0x0045  heat minimum set temperature x10
+ *   30071 0x0046  heat maximum set temperature x10
+ *   30072 0x0047  auto minimum set temperature x10
+ *   30073 0x0048  auto maximum set temperature x10
+ *
+ *   30081 0x0050  Modbus requests received (wraps at 65535)
+ *   30082 0x0051  Modbus CRC errors
+ *   30083 0x0052  Modbus exceptions returned
+ *   30084 0x0053  Modbus RX overruns
+ *   30085 0x0054  error code as BCD-decoded decimal: 8000 no error, 6999 indoor unit
+ *                 communication error, other values are the unit's own spec code
+ *   30086 0x0055  error code as two characters (high byte first), 0 until the unit reported
+ *
+ *   Holding registers (FC03 read, FC06 / FC10 write, 4xxxx)
+ *   -----------------------------------------------------------------------------------
+ *   Control registers 40001..40015.  A read returns the current setting (the intended
+ *   value right after a write), a write is sent to the unit.  Writes use the same
+ *   capability checks as the console commands.  A value outside the table, or one the
+ *   unit does not support (for example heat mode on a cool-only unit), answers with
+ *   exception 03.  Writes before the HVAC link is up are queued.
+ *
+ *   40001 0x0000  power: 0 off, any other value on
+ *   40002 0x0001  mode: 1 heat, 2 dry, 3 cool, 7 fan, 8 auto (the i-See variants 9..11
+ *                 are report-only and rejected)
+ *   40003 0x0002  set temperature x10, 100..310 (10.0..31.0 C) and within the unit's
+ *                 range for the current mode (30068..30073)
+ *   40004 0x0003  fan: 0 auto, 1 quiet, 2 speed 1, 3 speed 2, 5 speed 3, 6 speed 4
+ *                 (0 needs fan auto, 1 needs 5 speeds, 6 needs 4 speeds)
+ *   40005 0x0004  vane (vertical): 0 auto, 1..5 position, 7 swing
+ *   40006 0x0005  wide vane (horizontal): 1 left, 2 left middle, 3 center, 4 right middle,
+ *                 5 right, 6 left center, 7 right center, 8 split, 12 swing,
+ *                 128 i-See direction mode
+ *   40007 0x0006  remote prohibit: 0 off, 1 power, 2 mode, 3 mode+power, 4 temperature,
+ *                 5 temperature+power, 6 temperature+mode, 7 all
+ *   40008 0x0007  air direction (needs vertical vane and i-See): 0 even, 1 indirect,
+ *                 2 direct, 3 off.  Even, indirect and direct also set the vertical vane
+ *                 to auto, the unit ignores them (and reports even) while the vane is
+ *                 fixed.  Off puts the vane positions from before i-See back.
+ *                 Even, indirect and direct are rejected (exception 03) outside
+ *                 the *_isee modes, only the remote control can turn i-See control
+ *                 on.  The web panel and MQTT show air direction in those modes only
+ *   40009 0x0008  air purifier: 0 off, any other value on
+ *   40010 0x0009  night mode: 0 off, any other value on
+ *   40011 0x000a  econocool: 0 off, any other value on
+ *   40012 0x000b  home-assistant style mode: write 0 = power off, 1 / 2 / 3 / 7 / 8 = power
+ *                 on and set that mode (codes as 40002).  A read returns the mode
+ *   40013 0x000c  remote temperature x10, limited to -63.0..63.0 C, 32767 (0x7fff)
+ *                 clears the override and the unit goes back to its own sensor
+ *   40014 0x000d  remote temperature auto-clear time, seconds
+ *   40015 0x000e  raw wide vane byte, sent to the unit without any check (a read is 0)
+ *
+ *   Read-only mirror 40016..40031 of input registers, for masters that only speak FC03.
+ *   A write to these answers with exception 02.
+ *
+ *   40016 0x000f  room temperature x10               (= 30033)
+ *   40017 0x0010  compressor: 0 off, 1 on            (= 30036)
+ *   40018 0x0011  instantaneous power, W             (= 30038)
+ *   40019 0x0012  stage operation, codes as 30057    (= 30057)
+ *   40020 0x0013  stage fan, codes as 30058          (= 30058)
+ *   40021 0x0014  stage mode, codes as 30059         (= 30059)
+ *   40022 0x0015  Modbus requests received           (= 30081)
+ *   40023 0x0016  Modbus CRC errors                  (= 30082)
+ *   40024 0x0017  connected to the unit: 0 no, 1 yes (= 30002)
+ *   40025 0x0018  error code, BCD decimal, 8000 none (= 30085)
+ *   40026 0x0019  error code, two characters         (= 30086)
+ *   40027 0x001a  total energy, kWh x10              (= 30039)
+ *   40028 0x001b  compressor frequency, Hz           (= 30037)
+ *   40029 0x001c  operating time, hours              (= 30044)
+ *   40030 0x001d  number of fan speeds               (= 30067)
+ *   40031 0x001e  outdoor temperature x10, 0x8000 if no sensor (= 30034)
+ *
+ *   Coils (FC01 read, FC05 / FC0F write, 0xxxx)
+ *   -----------------------------------------------------------------------------------
+ *   00001 0  power: 0 off, 1 on
+ *   00002 1  air purifier: 0 off, 1 on
+ *   00003 2  night mode: 0 off, 1 on
+ *   00004 3  econocool: 0 off, 1 on
+ *   00005 4  remote temperature override: reads 1 while active, write 0 clears it,
+ *            write 1 is accepted and does nothing (set the value in 40013)
+ *
+ *   Discrete inputs (FC02, 1xxxx), read-only
+ *   -----------------------------------------------------------------------------------
+ *   10001 0  connected to the unit
+ *   10002 1  capabilities valid
+ *   10003 2  compressor running
+ *   10004 3  i-See sensor present
+ *   10005 4  energy metering present
+ *   10006 5  remote temperature override active
+ *   10007 6  defrost running (stage operation = 2)
+ *
+ *   Exceptions: 01 function not supported, 02 address not mapped or read-only, 03 value
+ *   rejected, 04 the register snapshot is older than 30 s (the main loop is stuck),
+ *   06 busy.  Input registers 0x0000..0x00ff that are not listed read 0.
+ *
+ *   Data age: reads are served from a snapshot the main loop rebuilds every 25 ms, so
+ *   values are normally at most 25 ms old and up to 30 s old while the main loop is
+ *   blocked (WiFi / MQTT reconnect).  Past 30 s the slave answers exception 04 instead of
+ *   returning old values, treat it as "no data".  The snapshot age says nothing about the
+ *   link to the unit, check 30002 / 10001 / 40024 (connected) before trusting the values.
  *
  *   Writes reuse the miel_hvac_apply_* setters (same capability gating as the console
  *   commands) and are queued when the HVAC link is not up yet rather than rejected.
@@ -581,6 +727,19 @@ static const struct miel_hvac_map miel_hvac_fan_map[] = {
 	{MIEL_HVAC_SETTINGS_FAN_4,     "4"},
 };
 
+/*
+ * On dual-vertical-vane units (confirmed on MSZ-LN, remote has separate
+ * Left/Right vertical vane buttons) this single byte tracks only the
+ * RIGHT vane. Changing the left vane's position, to any value, leaves
+ * every byte of the Settings packet unchanged, confirmed by testing:
+ * set left=up/right=down, then left=down/right=up (same final vane byte
+ * both times), then changed only the right vane (byte followed it) and
+ * only the left vane three times in a row (byte never moved). There is
+ * no separate field anywhere in the Settings packet that exposes the
+ * left vane's position, CN105 simply has no visibility into it on this
+ * unit, the same class of gap as Purifier/NightMode/EconoCool being
+ * settable from the remote but unreported over CN105.
+ */
 static const struct miel_hvac_map miel_hvac_vane_map[] = {
 	{MIEL_HVAC_SETTINGS_VANE_AUTO,       "auto"},
 	{MIEL_HVAC_SETTINGS_VANE_1,          "up"},
@@ -591,14 +750,37 @@ static const struct miel_hvac_map miel_hvac_vane_map[] = {
 	{MIEL_HVAC_SETTINGS_VANE_SWING,      "swing"},
 };
 
+/*
+ * Ordered left-to-right by physical vane position (LL/L/LC/C/RC/RR/R do not
+ * sort by their raw protocol byte value), then the non-positional extras.
+ * Lookups below are by name/value, not array index, so this order only
+ * affects display order in the web select and HA discovery swing_horizontal_modes.
+ *
+ * On dual-vane units, confirmed by testing against a real MSZ-LN unit:
+ * "left"/"left_middle"/"center"/"right_middle"/"right"/"split"/"swing"
+ * move both vanes together to that position. "left_center" and
+ * "right_center" are asymmetric splits instead of a synchronized position:
+ * left_center puts the left vane at the left_middle angle and the right
+ * vane at center, right_center mirrors that (left vane at center, right
+ * vane at the right_middle angle). WIDEVANE_RR is named "right" here, not
+ * "right_middle", because it drives both vanes to the furthest-right
+ * extreme, matching what "right" means on the left/center side.
+ * WIDEVANE_R ("right_middle") is the lesser position. This is not
+ * necessarily true on other models -- there is no capability bit
+ * indicating vane count or this per-side behavior (checked against
+ * mUART's independently reverse-engineered protocol docs, which describe
+ * a different, single-vane-oriented scheme for these same raw values,
+ * and another real unit reported by a PR reviewer showed yet another
+ * variant) -- so do not assume this mapping generalizes.
+ */
 static const struct miel_hvac_map miel_hvac_widevane_map[] = {
 	{MIEL_HVAC_SETTINGS_WIDEVANE_LL,    "left"},
 	{MIEL_HVAC_SETTINGS_WIDEVANE_L,     "left_middle"},
-	{MIEL_HVAC_SETTINGS_WIDEVANE_C,     "center"},
-	{MIEL_HVAC_SETTINGS_WIDEVANE_R,     "right"},
-	{MIEL_HVAC_SETTINGS_WIDEVANE_RR,    "right_middle"},
 	{MIEL_HVAC_SETTINGS_WIDEVANE_LC,    "left_center"},
+	{MIEL_HVAC_SETTINGS_WIDEVANE_C,     "center"},
 	{MIEL_HVAC_SETTINGS_WIDEVANE_RC,    "right_center"},
+	{MIEL_HVAC_SETTINGS_WIDEVANE_R,     "right_middle"},
+	{MIEL_HVAC_SETTINGS_WIDEVANE_RR,    "right"},
 	{MIEL_HVAC_SETTINGS_WIDEVANE_SPLIT, "split"},
 	{MIEL_HVAC_SETTINGS_WIDEVANE_SWING, "swing"},
 	{MIEL_HVAC_SETTINGS_WIDEVANE_ISEE,  "isee"},
@@ -690,6 +872,7 @@ enum miel_hvac_apply_result
 	MIEL_HVAC_APPLY_BAD_VALUE,   /* value outside the protocol's domain */
 	MIEL_HVAC_APPLY_BAD_ADDR,    /* no such setting */
 	MIEL_HVAC_APPLY_UNSUPPORTED, /* rejected by unit capabilities */
+	MIEL_HVAC_APPLY_SENSOR_OFF,  /* needs i-See control, off on the unit */
 };
 
 enum miel_hvac_parser_state
@@ -737,7 +920,12 @@ struct miel_hvac_parser
  *   bytes 10-15 = temperature range pairs (cool, heat, auto) — only present
  *                 when extended temp range is supported (flags_b & 0x04)
  *
- * Arbitrary data byte 6 bit 0x10 indicates 0x08 Set Run State support.
+ * byte 9 bit 0x10 was previously assumed to indicate 0x08 Set Run State
+ * support (stored as cap_run_state), but per mUART's own docs
+ * (0x7B-identify-response/0xC9-base-capabilities) that bit is undocumented
+ * ("???", observed both true and false) — it is kept only for diagnostics
+ * (CapabilitiesHex / Modbus raw register) and no longer gates any command,
+ * polling, or UI visibility.
  */
 struct miel_hvac_capabilities
 {
@@ -758,7 +946,7 @@ struct miel_hvac_capabilities
 
 	/* capability flags C (byte 9) */
 	bool     cap_outdoor_temp;     /* outdoor temperature reporting (bit 0x20) */
-	bool     cap_run_state;        /* supports 0x08 Set Run State features (bit 0x10) */
+	bool     cap_run_state;        /* byte 9 bit 0x10 — undocumented, unreliable, diagnostics-only */
 
 	/* temperature ranges (bytes 10-15, only when cap_ext_temp) */
 	bool     cap_temp_ranges;      /* temperature range bytes present */
@@ -772,27 +960,73 @@ struct miel_hvac_capabilities
 
 #if defined(USE_MIEL_HVAC_MODBUS_SLAVE) && defined(ESP32)
 /*
- * Modbus RTU slave state.  A second RS485 serial port that exposes every
- * driver state as read registers and every driver function as write
- * registers/coils, so the unit can be driven directly from a PLC.
+ * Modbus RTU slave state.  A second RS485 port that exposes every driver state as
+ * read registers and every driver function as write registers/coils, so the unit can
+ * be driven directly from a PLC.
+ *
+ * The RS485 side runs in its own FreeRTOS task, so a stall of the Tasmota main loop
+ * (WiFi / MQTT reconnect, flash writes, ...) does not silence the slave.  The task
+ * only touches data of its own:
+ *   - reads are answered from a snapshot of the register map that the main loop
+ *     refreshes every few milliseconds (and straight after every write),
+ *   - writes are queued to the main loop, which runs the miel_hvac_apply_* setters
+ *     exactly as the console commands do, and the task replies with the result.
+ * Nothing of the driver state is shared between the two threads except the snapshot
+ * (guarded by a mutex), the write queue and a few counters.
  */
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
+
 #define MIEL_HVAC_MB_BUFLEN           260
 #define MIEL_HVAC_MB_DEFAULT_ADDRESS  1
 #define MIEL_HVAC_MB_DEFAULT_BAUDRATE 9600
 #define MIEL_HVAC_MB_MIN_BAUDRATE     1200
 #define MIEL_HVAC_MB_MAX_BAUDRATE     115200
 
+#define MIEL_HVAC_MB_INPUT_COUNT      0x100   /* input registers 0x0000..0x00ff */
+#define MIEL_HVAC_MB_HOLD_COUNT       0x1f    /* holding registers 0x0000..0x001e */
+#define MIEL_HVAC_MB_DI_COUNT         7       /* discrete inputs 0..6 */
+#define MIEL_HVAC_MB_COIL_COUNT       5       /* coils 0..4 */
+
+#define MIEL_HVAC_MB_SNAP_PERIOD_MS   25      /* main loop refreshes the snapshot this often */
+#define MIEL_HVAC_MB_SNAP_MAX_AGE_MS  30000   /* older than this the slave answers "failure" */
+#define MIEL_HVAC_MB_WRITE_WAIT_MS    150     /* how long the task waits for a write result */
+#define MIEL_HVAC_MB_WRITE_QUEUE      4
+#define MIEL_HVAC_MB_TASK_STACK       4096
+#define MIEL_HVAC_MB_TASK_PRIO        2
+
 /* Modbus exception codes */
 #define MIEL_HVAC_MB_EXC_FUNCTION     0x01
 #define MIEL_HVAC_MB_EXC_ADDRESS      0x02
 #define MIEL_HVAC_MB_EXC_VALUE        0x03
 #define MIEL_HVAC_MB_EXC_FAILURE      0x04
+#define MIEL_HVAC_MB_EXC_BUSY         0x06
+
+/* Register map snapshot, built by the main loop and read by the RS485 task. */
+struct miel_hvac_mb_snap
+{
+	uint16_t in[MIEL_HVAC_MB_INPUT_COUNT];
+	uint16_t hold[MIEL_HVAC_MB_HOLD_COUNT];
+	uint8_t  di;                   /* discrete inputs, bit n = input n */
+	uint8_t  coil;                 /* coils, bit n = coil n */
+};
+
+/* A write request handed from the RS485 task to the main loop (PDU without CRC). */
+struct miel_hvac_mb_wreq
+{
+	uint32_t seq;
+	uint16_t len;
+	uint8_t  broadcast;
+	uint8_t  pdu[MIEL_HVAC_MB_BUFLEN];
+};
 
 struct miel_hvac_mb_softc
 {
 	TasmotaSerial *sc_serial;
 	int8_t   sc_txen_pin;
-	uint8_t  sc_address;
+	volatile uint8_t sc_address;
 	uint8_t  sc_sconfig;
 	uint32_t sc_baudrate;
 	uint32_t sc_t35_us;      /* 3.5-char inter-frame gap, microseconds */
@@ -800,10 +1034,36 @@ struct miel_hvac_mb_softc
 	uint16_t sc_len;
 	bool     sc_no_reply;    /* suppress the response for a stale request */
 	uint8_t  sc_buf[MIEL_HVAC_MB_BUFLEN];
-	uint32_t sc_requests;
-	uint32_t sc_crc_errors;
-	uint32_t sc_exceptions;
-	uint32_t sc_overruns;
+	volatile uint32_t sc_requests;
+	volatile uint32_t sc_crc_errors;
+	volatile uint32_t sc_exceptions;
+	volatile uint32_t sc_overruns;
+
+	/*
+	 * Execution context used by the main loop to run a queued write with the
+	 * same request handlers as before: the reply is captured instead of
+	 * transmitted and handed back to the RS485 task.
+	 */
+	bool     sc_capture;
+	uint16_t sc_caplen;
+	uint8_t  sc_cap[MIEL_HVAC_MB_BUFLEN];
+
+	/* RS485 task side (RS485 context only) */
+	struct miel_hvac_mb_softc *sc_x;       /* execution context */
+	TaskHandle_t       sc_task;
+	volatile bool      sc_stop;
+	volatile bool      sc_task_done;
+	QueueHandle_t      sc_wq;              /* struct miel_hvac_mb_wreq */
+	SemaphoreHandle_t  sc_wdone;           /* a write result is ready */
+	SemaphoreHandle_t  sc_snap_mux;
+	uint32_t           sc_wseq;
+	volatile uint32_t  sc_wres_seq;
+	volatile uint16_t  sc_wres_len;
+	uint8_t            sc_wres[MIEL_HVAC_MB_BUFLEN];
+	struct miel_hvac_mb_snap sc_snap;
+	volatile uint32_t  sc_snap_ms;         /* millis() of the last snapshot */
+	volatile bool      sc_snap_valid;
+	uint32_t           sc_snap_built_ms;
 };
 #endif  /* USE_MIEL_HVAC_MODBUS_SLAVE && ESP32 */
 
@@ -821,12 +1081,26 @@ struct miel_hvac_softc
 	bool sc_connected;
 	bool sc_identified;            /* true once 0x5B 0xC9 has been sent */
 	bool sc_has_isee;              /* true once i-See widevane state observed */
+	bool sc_has_widevane;          /* assumed true; cleared only after positive no-support evidence */
+	bool sc_widevane_seen;         /* at least one genuine 0x62/0x02 widevane value received */
+	bool sc_widevane_pending;      /* waiting for round-trip verification of a requested position */
+	uint8_t sc_widevane_last;      /* last genuine widevane byte from the indoor unit */
+	uint8_t sc_widevane_want;      /* requested widevane byte being verified */
+	bool sc_widevane_probed;       /* true once the one-shot startup support probe has run */
+	bool sc_widevane_probing;      /* probe's round trip is in flight, revert once it resolves */
+	uint8_t sc_widevane_probe_revert; /* position to restore once the probe resolves */
 	bool sc_has_energy;            /* true once non-zero Power or Energy seen */
 	bool sc_temp_type;             /* true once extended .5°C encoding observed */
 	bool sc_remotetemp_active;     /* true when remote temp override is active */
 	unsigned long sc_remotetemp_auto_clear_time;
 	unsigned long sc_remotetemp_last_call_time;
 	int sc_remotetemp_half;        /* last remote temp in 0.5°C units */
+	uint8_t sc_last_airdirection;  /* last EVEN/DIRECT/INDIRECT (never OFF), for
+	                                 * re-engaging air direction from SwingH=I-See */
+	bool sc_isee_control;          /* unit reports heat_isee, dry_isee or cool_isee */
+	bool sc_isee_saved;            /* vane positions from before i-See were remembered */
+	uint8_t sc_isee_saved_vane;    /* vertical vane before i-See was engaged */
+	uint8_t sc_isee_saved_widevane; /* horizontal vane before i-See was engaged */
 
 	struct miel_hvac_data sc_settings;
 	struct miel_hvac_data sc_roomtemp;
@@ -834,6 +1108,32 @@ struct miel_hvac_softc
 	struct miel_hvac_data sc_status;
 	struct miel_hvac_data sc_stage;
 	struct miel_hvac_data sc_options; /* 0x42 Options */
+	bool sc_options_confirmed; /* true once any genuine 0x62 0x42 response
+	                             * has been parsed — used only to gate the
+	                             * raw OptionsHex diagnostic dump */
+
+	/*
+	 * Not all units that answer 0x42 support all three of Purifier,
+	 * NightMode and EconoCool (e.g. some report NightMode/Purifier but
+	 * not EconoCool). There is no capability bit for this in the 0x42
+	 * response, so each is only proven supported by a round trip: a Set
+	 * Run State request is sent asking for a value that DIFFERS from the
+	 * last confirmed value (armed below, sc_*_pending/sc_*_want), and if
+	 * the next genuine 0x42 response reads back exactly that requested
+	 * value, the transition really happened and that option is marked
+	 * confirmed. A no-op resend of the already-current value is not
+	 * armed, since matching it back would prove nothing.
+	 */
+	bool    sc_purifier_pending;
+	uint8_t sc_purifier_want;
+	bool    sc_purifier_confirmed;
+	bool    sc_nightmode_pending;
+	uint8_t sc_nightmode_want;
+	bool    sc_nightmode_confirmed;
+	bool    sc_econocool_pending;
+	uint8_t sc_econocool_want;
+	bool    sc_econocool_confirmed;
+
 	struct miel_hvac_data sc_error;   /* 0x04 Error State */
 
 	struct miel_hvac_capabilities sc_caps; /* 0x7B 0xC9 Base Capabilities */
@@ -857,6 +1157,7 @@ static void miel_hvac_input_connected(struct miel_hvac_softc *, const void *, si
 static void miel_hvac_input_data(struct miel_hvac_softc *, const void *, size_t);
 static void miel_hvac_input_updated(struct miel_hvac_softc *, const void *, size_t);
 static void miel_hvac_input_identify(struct miel_hvac_softc *, const void *, size_t);
+static void miel_hvac_hass_discovery(struct miel_hvac_softc *);
 
 static enum miel_hvac_parser_state
 miel_hvac_parse(struct miel_hvac_softc *sc, uint8_t byte)
@@ -1180,8 +1481,7 @@ miel_hvac_temp2deg(bool temp_type, uint8_t temp)
 		return (31 - temp);
 	else
 	{
-		temp -= 128;
-		return ((float)temp / 2);
+		return (((int)temp - 128) / 2.0f);
 	}
 }
 
@@ -1192,16 +1492,15 @@ miel_hvac_roomtemp2deg(bool temp_type, uint8_t roomtemp)
 		return ((unsigned int)roomtemp + 10);
 	else
 	{
-		roomtemp -= 128;
-		return ((float)roomtemp / 2);
+		return (((int)roomtemp - 128) / 2.0f);
 	}
 }
 
 static inline float
 miel_hvac_outdoortemp2deg(uint8_t outdoortemp)
 {
-	outdoortemp -= 128;
-	return ((float)outdoortemp / 2);
+	/* int, not uint8_t: below 0 C the raw byte is under 128 and must go negative */
+	return (((int)outdoortemp - 128) / 2.0f);
 }
 
 static inline uint8_t
@@ -1319,6 +1618,25 @@ miel_hvac_cmnd_setfanspeed(void)
 	ResponseCmndChar_P(e->name);
 }
 
+/*
+ * Air direction is offered only while the unit reports one of the *_isee modes.
+ * Even, indirect and direct all belong to i-See, and the unit ignores indirect
+ * and direct without it.  The i-See control can be switched on with the SENSOR
+ * button of the remote control only, the *_isee modes are read-only.
+ */
+static bool
+miel_hvac_airdirection_sensor_off(const struct miel_hvac_softc *sc, uint8_t dir)
+{
+	return (!sc->sc_isee_control
+	    && dir != MIEL_HVAC_SETTINGS_AIRDIRECTION_OFF);
+}
+
+static void
+miel_hvac_respond_sensor_off(void)
+{
+	ResponseCmndChar_P(PSTR("SensorOff"));
+}
+
 /* Translate a miel_hvac_apply_* result into the console cmnd response. */
 static void
 miel_hvac_cmnd_apply_response(uint8_t result, const char *name)
@@ -1330,6 +1648,9 @@ miel_hvac_cmnd_apply_response(uint8_t result, const char *name)
 		break;
 	case MIEL_HVAC_APPLY_UNSUPPORTED:
 		miel_hvac_respond_not_supported();
+		break;
+	case MIEL_HVAC_APPLY_SENSOR_OFF:
+		miel_hvac_respond_sensor_off();
 		break;
 	default:
 		miel_hvac_respond_unsupported();
@@ -1515,10 +1836,70 @@ miel_hvac_cmnd_setwidevane(void)
 		return;
 	}
 
+	if (e->byte == MIEL_HVAC_SETTINGS_WIDEVANE_ISEE)
+	{
+		/* i-See isn't a plain vane position: it's a read-back of air
+		 * direction control being active. Selecting it here re-engages
+		 * air direction at whatever direction was last active, instead
+		 * of sending a bare widevane byte the unit won't act on. */
+		miel_hvac_cmnd_apply_response(
+			miel_hvac_apply_airdirection(sc, sc->sc_last_airdirection), e->name);
+		return;
+	}
+
+	/* A static widevane read-back cannot tell us whether horizontal-vane
+	 * hardware exists: units such as MSZ-GE35VA (no horizontal vane) still
+	 * report the dummy value CENTER (0x03).  Track a requested change so the
+	 * next genuine 0x62/0x02 read-back can prove support or no support. */
+	if (sc->sc_widevane_seen && e->byte != sc->sc_widevane_last)
+	{
+		sc->sc_widevane_want = e->byte;
+		sc->sc_widevane_pending = true;
+	}
+
 	update->flags |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
 	update->widevane = e->byte;
 
 	ResponseCmndChar_P(e->name);
+}
+
+/*
+ * The unit does not restore the vane positions when i-See is switched off, the
+ * remote control does that. Remember them when i-See is engaged from a plain
+ * position and send them back on OFF.
+ */
+static void
+miel_hvac_isee_remember(struct miel_hvac_softc *sc)
+{
+	const struct miel_hvac_data_settings *set = &sc->sc_settings.data.settings;
+
+	if (sc->sc_settings.type == 0)
+		return;
+	if (set->widevane == MIEL_HVAC_SETTINGS_WIDEVANE_ISEE
+	    || set->widevane == 0x28 || set->widevane == 0xaa)
+		return;		/* already engaged, keep what was saved */
+
+	sc->sc_isee_saved_vane = set->vane;
+	sc->sc_isee_saved_widevane = set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK;
+	sc->sc_isee_saved = true;
+}
+
+static void
+miel_hvac_isee_off(struct miel_hvac_softc *sc,
+    struct miel_hvac_msg_update_settings *update)
+{
+	update->flags |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
+	if (!sc->sc_isee_saved)
+	{
+		update->widevane = 0x8c;
+		return;
+	}
+
+	/* 0x80 | position: i-See off, last horizontal position kept */
+	update->widevane = 0x80 | sc->sc_isee_saved_widevane;
+	update->flags |= htons(MIEL_HVAC_SETTINGS_F_VANE);
+	update->vane = sc->sc_isee_saved_vane;
+	sc->sc_isee_saved = false;
 }
 
 static void
@@ -1548,6 +1929,12 @@ miel_hvac_cmnd_setairdirection(void)
 		return;
 	}
 
+	if (miel_hvac_airdirection_sensor_off(sc, e->byte))
+	{
+		miel_hvac_respond_sensor_off();
+		return;
+	}
+
 	/*
 	 * Airflow control (i-See direction) is set via 0x41 0x08 byte 6, flag 0x2000.
 	 * Values: 0=EVEN, 1=INDIRECT, 2=DIRECT. Requires widevane=0x80 set via 0x01.
@@ -1565,17 +1952,25 @@ miel_hvac_cmnd_setairdirection(void)
 		 * The dispatcher sends the settings (0x01) packet before the
 		 * runstate (0x41) packet, so this reaches the unit ahead of the
 		 * airdirection value below. */
+		miel_hvac_isee_remember(sc);
 		update->flags     |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
 		update->widevane   = MIEL_HVAC_SETTINGS_WIDEVANE_ISEE;
+
+		/* The unit ignores indirect / direct (and reports even) while the
+		 * vertical vane is on a fixed position. The remote control sets
+		 * the vertical vane to auto on every i-See selection, so do the same.
+		 * OFF puts the remembered positions back. */
+		update->flags |= htons(MIEL_HVAC_SETTINGS_F_VANE);
+		update->vane   = MIEL_HVAC_SETTINGS_VANE_AUTO;
 
 		rs->eight          = 0x08;
 		rs->flags         |= htons(MIEL_HVAC_RUNSTATE_F_AIRDIRECTION);
 		rs->airdirection   = e->byte;
+		sc->sc_last_airdirection = e->byte;
 		break;
 	}
 	case MIEL_HVAC_SETTINGS_AIRDIRECTION_OFF:
-		update->flags   |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
-		update->widevane = 0x8c;
+		miel_hvac_isee_off(sc, update);
 		break;
 	}
 
@@ -1597,13 +1992,6 @@ miel_hvac_cmnd_setpurify(void)
 	if (e == NULL)
 	{
 		miel_hvac_respond_unsupported();
-		return;
-	}
-
-
-	if (sc->sc_caps.sc_caps_valid && !sc->sc_caps.cap_run_state)
-	{
-		miel_hvac_respond_not_supported();
 		return;
 	}
 
@@ -1632,13 +2020,6 @@ miel_hvac_cmnd_setnightmode(void)
 		return;
 	}
 
-
-	if (sc->sc_caps.sc_caps_valid && !sc->sc_caps.cap_run_state)
-	{
-		miel_hvac_respond_not_supported();
-		return;
-	}
-
 	update->eight      = 0x08;
 	update->flags     |= htons(MIEL_HVAC_RUNSTATE_F_NIGHTMODE);
 	update->nightmode  = e->byte;
@@ -1661,13 +2042,6 @@ miel_hvac_cmnd_seteconocool(void)
 	if (e == NULL)
 	{
 		miel_hvac_respond_unsupported();
-		return;
-	}
-
-
-	if (sc->sc_caps.sc_caps_valid && !sc->sc_caps.cap_run_state)
-	{
-		miel_hvac_respond_not_supported();
 		return;
 	}
 
@@ -1793,6 +2167,39 @@ miel_hvac_cmnd_request(void)
 
 	ResponseCmndDone();
 }
+
+/*
+ * HVACProbeRunState <flags_hex> <byte_offset> <value_hex>
+ *
+ * Debug-only raw probe of the 0x08 Set Run State surface, for testing
+ * undocumented flag/byte combinations (e.g. reports of a flag 0x1000,
+ * byte 12 buzzer test on other units). byte_offset is the 0-based
+ * position within the 16-byte 0x08 payload (3-15, bytes 0-2 are the
+ * command type and flags themselves and are not writable this way).
+ * No validation of whether the combination is safe or meaningful —
+ * this exists purely to let a human correlate a raw packet with a
+ * physically observed effect (LED, sound, fan) on real hardware.
+ */
+static void
+miel_hvac_cmnd_proberunstate(void)
+{
+	struct miel_hvac_softc *sc = miel_hvac_sc;
+	struct miel_hvac_msg_update_runstate *update = &sc->sc_runstate_update;
+	unsigned int flags, offset, value;
+
+	if (sscanf(XdrvMailbox.data, "%x %u %x", &flags, &offset, &value) != 3
+	    || flags > 0xffff || offset < 3 || offset > 15 || value > 0xff)
+	{
+		miel_hvac_respond_unsupported();
+		return;
+	}
+
+	update->eight = 0x08;
+	update->flags |= htons((uint16_t)flags);
+	((uint8_t *)update)[offset] = (uint8_t)value;
+
+	ResponseCmndChar_P(XdrvMailbox.data);
+}
 #endif
 
 /* serial data handlers */
@@ -1885,6 +2292,11 @@ miel_hvac_input_identify(struct miel_hvac_softc *sc,
 	/* raw packet bytes */
 	AddLog(LOG_LEVEL_DEBUG, PSTR(MIEL_HVAC_LOGNAME ": capabilities hex %s"),
 		ToHex_P(caps->sc_caps_raw, 16, hex, sizeof(hex)));
+
+	/* MQTT may have connected before the C9 response arrived.  Republish
+	 * the custom climate discovery now so fan modes reflect the actual
+	 * unit capabilities instead of the conservative startup fallback. */
+	miel_hvac_hass_discovery(sc);
 }
 
 static void
@@ -1904,6 +2316,70 @@ miel_hvac_input_connected(struct miel_hvac_softc *sc,
 	AddLog(LOG_LEVEL_INFO, PSTR(MIEL_HVAC_LOGNAME
 		": connected to Mitsubishi Electric HVAC"));
 	sc->sc_connected = true;
+}
+
+/*
+ * Home Assistant "hvac_action" (heating/cooling/drying/fan/idle/defrosting/
+ * preheating/off).  HAMode alone can't distinguish Auto's actual heat/cool
+ * stage, or a defrost/preheat/standby cycle, so this also consults the
+ * 0x62 0x09 Stage packet when available.  Used both for the "HAAction"
+ * SENSOR field and, indirectly, by the climate discovery config.
+ */
+static const char *
+miel_hvac_ha_action(struct miel_hvac_softc *sc)
+{
+	const struct miel_hvac_data_settings *set;
+
+	if (sc->sc_settings.type == 0)
+		return NULL;
+
+	set = &sc->sc_settings.data.settings;
+	if (!set->power)
+		return "off";
+
+	/* Standby/defrost/preheat can happen in any active mode (heat, cool,
+	 * dry, auto), and HA has dedicated actions for all three, so report
+	 * those ahead of the mode-based mapping below. */
+	if (sc->sc_stage.type != 0)
+	{
+		switch (sc->sc_stage.data.stage.operation)
+		{
+		case MIEL_HVAC_STAGE_OPERATION_STANDBY:
+			return "idle";
+		case MIEL_HVAC_STAGE_OPERATION_DEFROST:
+			return "defrosting";
+		case MIEL_HVAC_STAGE_OPERATION_PREHEAT:
+			return "preheating";
+		}
+	}
+
+	switch (set->mode & MIEL_HVAC_SETTINGS_MODE_MASK)
+	{
+	case MIEL_HVAC_SETTINGS_MODE_HEAT:
+	case MIEL_HVAC_SETTINGS_MODE_HEAT_ISEE:
+		return "heating";
+	case MIEL_HVAC_SETTINGS_MODE_COOL:
+	case MIEL_HVAC_SETTINGS_MODE_COOL_ISEE:
+		return "cooling";
+	case MIEL_HVAC_SETTINGS_MODE_DRY:
+	case MIEL_HVAC_SETTINGS_MODE_DRY_ISEE:
+		return "drying";
+	case MIEL_HVAC_SETTINGS_MODE_FAN:
+		return "fan";
+	case MIEL_HVAC_SETTINGS_MODE_AUTO:
+		if (sc->sc_stage.type != 0)
+		{
+			switch (sc->sc_stage.data.stage.mode)
+			{
+			case MIEL_HVAC_STAGE_MODE_AUTO_HEAT:
+				return "heating";
+			case MIEL_HVAC_STAGE_MODE_AUTO_COOL:
+				return "cooling";
+			}
+		}
+		return "fan";
+	}
+	return NULL;
 }
 
 /*
@@ -1980,19 +2456,25 @@ miel_hvac_append_settings_json(struct miel_hvac_softc *sc)
 	if (name != NULL)
 		ResponseAppend_P(PSTR(",\"" D_JSON_IRHVAC_SWINGV "\":\"%s\""), name);
 
-	/* Swing horizontal / widevane */
-	name = widevane_isee
-		? "isee"
-		: miel_hvac_map_byval(set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK,
-			miel_hvac_widevane_map, nitems(miel_hvac_widevane_map));
-	if (name != NULL)
-		ResponseAppend_P(PSTR(",\"" D_JSON_IRHVAC_SWINGH "\":\"%s\""), name);
+	/* Swing horizontal / widevane — only report it after a real horizontal
+	 * vane state has been observed. Units without horizontal vanes commonly
+	 * leave the widevane byte at 0x00, which is not a valid mapped position. */
+	if (sc->sc_has_widevane)
+	{
+		name = widevane_isee
+			? "isee"
+			: miel_hvac_map_byval(set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK,
+				miel_hvac_widevane_map, nitems(miel_hvac_widevane_map));
+		if (name != NULL)
+			ResponseAppend_P(PSTR(",\"" D_JSON_IRHVAC_SWINGH "\":\"%s\""), name);
+	}
 
-	/* Air direction — only reported when the unit has both a vertical vane
-	 * and an observed i-See sensor. Without i-See the direction value is
-	 * meaningless regardless of whether vaneV is present. */
-	if (!sc->sc_caps.sc_caps_valid
-	    || (sc->sc_caps.cap_vane_v && sc->sc_has_isee))
+	/* Air direction — only reported once the unit is confirmed to have both
+	 * a vertical vane and an observed i-See sensor, matching the HA
+	 * discovery preset_modes gate (isee_capable) and the web panel's Air
+	 * Direction control, so all three stay in sync on the same criterion. */
+	if (sc->sc_caps.sc_caps_valid
+	    && sc->sc_caps.cap_vane_v && sc->sc_has_isee && sc->sc_isee_control)
 	{
 		name = widevane_isee
 			? miel_hvac_map_byval(set->airdirection,
@@ -2008,27 +2490,42 @@ miel_hvac_append_settings_json(struct miel_hvac_softc *sc)
 	if (name != NULL)
 		ResponseAppend_P(PSTR(",\"Prohibit\":\"%s\""), name);
 
-	/* Purifier, NightMode, EconoCool — state from 0x62 0x42 Options. */
-	if ((!sc->sc_caps.sc_caps_valid || sc->sc_caps.cap_run_state)
-		&& sc->sc_options.type != 0)
+	/* Purifier, NightMode, EconoCool — state from 0x62 0x42 Options.
+	 * cap_run_state (0xC9 byte 9 bit 0x10) is not a reliable indicator
+	 * (undocumented per mUART, observed both true and false). Not all
+	 * units that answer 0x42 support all three, so each is gated on its
+	 * own round-trip-confirmed flag (sc_purifier_confirmed et al, set
+	 * only once a Set Run State request's value is read back exactly).
+	 * Only published once confirmed — *Supported in the capabilities
+	 * block already reports "not_supported" otherwise, no need to repeat
+	 * that here too. */
 	{
 		const struct miel_hvac_data_options *opt =
 			&sc->sc_options.data.options;
 
-		name = miel_hvac_map_byval(opt->purifier,
-			miel_hvac_purifier_map, nitems(miel_hvac_purifier_map));
-		if (name != NULL)
-			ResponseAppend_P(PSTR(",\"Purifier\":\"%s\""), name);
+		if (sc->sc_purifier_confirmed)
+		{
+			name = miel_hvac_map_byval(opt->purifier,
+				miel_hvac_purifier_map, nitems(miel_hvac_purifier_map));
+			if (name != NULL)
+				ResponseAppend_P(PSTR(",\"Purifier\":\"%s\""), name);
+		}
 
-		name = miel_hvac_map_byval(opt->nightmode,
-			miel_hvac_nightmode_map, nitems(miel_hvac_nightmode_map));
-		if (name != NULL)
-			ResponseAppend_P(PSTR(",\"NightMode\":\"%s\""), name);
+		if (sc->sc_nightmode_confirmed)
+		{
+			name = miel_hvac_map_byval(opt->nightmode,
+				miel_hvac_nightmode_map, nitems(miel_hvac_nightmode_map));
+			if (name != NULL)
+				ResponseAppend_P(PSTR(",\"NightMode\":\"%s\""), name);
+		}
 
-		name = miel_hvac_map_byval(opt->econocool,
-			miel_hvac_econocool_map, nitems(miel_hvac_econocool_map));
-		if (name != NULL)
-			ResponseAppend_P(PSTR(",\"EconoCool\":\"%s\""), name);
+		if (sc->sc_econocool_confirmed)
+		{
+			name = miel_hvac_map_byval(opt->econocool,
+				miel_hvac_econocool_map, nitems(miel_hvac_econocool_map));
+			if (name != NULL)
+				ResponseAppend_P(PSTR(",\"EconoCool\":\"%s\""), name);
+		}
 	}
 
 	/* raw packet bytes */
@@ -2053,6 +2550,9 @@ miel_hvac_input_settings(struct miel_hvac_softc *sc,
 	const struct miel_hvac_data_settings *set = &d->data.settings;
 	uint32_t state = set->power ? 1 : 0;
 	bool publish;
+	bool had_isee = sc->sc_has_isee;
+	bool had_isee_control = sc->sc_isee_control;
+	bool had_widevane = sc->sc_has_widevane;
 
 	if (miel_hvac_update_settings_pending(sc))
 	{
@@ -2067,10 +2567,115 @@ miel_hvac_input_settings(struct miel_hvac_softc *sc,
 	if (bitRead(TasmotaGlobal.power, sc->sc_device) != !!state)
 		ExecuteCommandPower(sc->sc_device, state, SRC_SWITCH);
 
-	/* Detect presence of i-See sensor from widevane bit 0x80 or the
-	 * two known i-See-active non-0x80 values. Once set, stays set. */
+	/* Taken from the unit's report, not from sc_settings which also holds
+	 * commanded values. */
+	sc->sc_isee_control = (set->mode == MIEL_HVAC_SETTINGS_MODE_HEAT_ISEE
+	                    || set->mode == MIEL_HVAC_SETTINGS_MODE_DRY_ISEE
+	                    || set->mode == MIEL_HVAC_SETTINGS_MODE_COOL_ISEE);
+
+	/* There is no reliable C9 capability bit for horizontal-vane hardware,
+	 * and a static read-back is not enough to decide it: the MSZ-GE35VA has
+	 * no horizontal vane but genuinely reports CENTER (0x03).  Therefore
+	 * VaneHSupported starts ON and is turned OFF only by positive evidence:
+	 * we requested a DIFFERENT valid position and the next genuine settings
+	 * report returned exactly the previous position instead of the request.
+	 *
+	 * A successful requested change, a genuine change from another source,
+	 * or an i-See state is positive support evidence and can turn it back ON. */
+	uint8_t widevane_raw = set->widevane;
+	uint8_t widevane_pos = widevane_raw & MIEL_HVAC_SETTINGS_WIDEVANE_MASK;
+	bool widevane_mapped = (widevane_pos != 0
+	    && miel_hvac_map_byval(widevane_pos, miel_hvac_widevane_map,
+	        nitems(miel_hvac_widevane_map)) != NULL);
+
+	if (!sc->sc_widevane_seen)
+	{
+		sc->sc_widevane_seen = true;
+		sc->sc_widevane_last = widevane_raw;
+
+		/* One-shot startup probe: nudge the horizontal vane to a different
+		 * position and immediately revert it once the round trip resolves,
+		 * so VaneHSupported is established automatically on every boot
+		 * instead of only after a user happens to send HVACSetSwingH.
+		 * Skipped when i-See is already active below -- that alone already
+		 * proves horizontal-vane hardware exists. */
+		if (!sc->sc_widevane_probed
+		    && !((widevane_raw & 0x80) || widevane_raw == 0x28 || widevane_raw == 0xaa))
+		{
+			struct miel_hvac_msg_update_settings *update = &sc->sc_settings_update;
+			uint8_t probe = (widevane_pos == MIEL_HVAC_SETTINGS_WIDEVANE_LL)
+				? MIEL_HVAC_SETTINGS_WIDEVANE_RR : MIEL_HVAC_SETTINGS_WIDEVANE_LL;
+
+			sc->sc_widevane_probed = true;
+			sc->sc_widevane_probing = true;
+			sc->sc_widevane_probe_revert = widevane_raw;
+
+			update->flags |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
+			update->widevane = probe;
+			sc->sc_widevane_want = probe;
+			sc->sc_widevane_pending = true;
+		}
+	}
+	else
+	{
+		if (sc->sc_widevane_pending)
+		{
+			if (widevane_raw == sc->sc_widevane_want)
+			{
+				/* Requested position survived genuine CN105 read-back. */
+				sc->sc_has_widevane = true;
+			}
+			else if (widevane_raw == sc->sc_widevane_last)
+			{
+				/* Strong no-support evidence: a different widevane position was
+				 * sent, but the indoor unit ignored it and returned the exact
+				 * pre-command position (GE35VA: typically CENTER/0x03). */
+				sc->sc_has_widevane = false;
+			}
+			/* A third value is ambiguous: do not change capability state. */
+			sc->sc_widevane_pending = false;
+
+			/* Startup probe resolved (either way) -- restore the position
+			 * the unit was actually in before we nudged it. */
+			if (sc->sc_widevane_probing)
+			{
+				sc->sc_widevane_probing = false;
+				if (widevane_raw != sc->sc_widevane_probe_revert)
+				{
+					struct miel_hvac_msg_update_settings *update = &sc->sc_settings_update;
+
+					update->flags |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
+					update->widevane = sc->sc_widevane_probe_revert;
+					sc->sc_widevane_want = sc->sc_widevane_probe_revert;
+					sc->sc_widevane_pending = true;
+				}
+			}
+		}
+		else if (widevane_raw != sc->sc_widevane_last && widevane_mapped)
+		{
+			/* A genuine mapped change not caused by our optimistic local apply
+			 * proves horizontal-vane state is actually changing. */
+			sc->sc_has_widevane = true;
+		}
+
+		sc->sc_widevane_last = widevane_raw;
+	}
+
+	/* i-See itself positively proves horizontal/wide-vane control exists. */
 	if ((set->widevane & 0x80) || set->widevane == 0x28 || set->widevane == 0xaa)
+	{
 		sc->sc_has_isee = true;
+		sc->sc_has_widevane = true;
+	}
+
+	/* Republish discovery whenever VaneHSupported changes in either direction,
+	 * when i-See is first learned, or when the i-See control is switched, so HA
+	 * adds/removes horizontal swing and air direction without requiring an
+	 * MQTT reconnect or restart. */
+	if ((had_widevane != sc->sc_has_widevane)
+	    || (!had_isee && sc->sc_has_isee)
+	    || (had_isee_control != sc->sc_isee_control))
+		miel_hvac_hass_discovery(sc);
 
 	publish = (sc->sc_settings_set == 0)
 	       || (memcmp(d, &sc->sc_settings, sizeof(sc->sc_settings)) != 0);
@@ -2160,7 +2765,30 @@ miel_hvac_input_data(struct miel_hvac_softc *sc,
 	case MIEL_HVAC_DATA_T_OPTIONS:
 	{
 		bool changed = (memcmp(&sc->sc_options, d, sizeof(sc->sc_options)) != 0);
+		const struct miel_hvac_data_options *opt = &d->data.options;
+
 		sc->sc_options = *d;
+		sc->sc_options_confirmed = true;
+
+		if (sc->sc_purifier_pending)
+		{
+			if (opt->purifier == sc->sc_purifier_want)
+				sc->sc_purifier_confirmed = true;
+			sc->sc_purifier_pending = false;
+		}
+		if (sc->sc_nightmode_pending)
+		{
+			if (opt->nightmode == sc->sc_nightmode_want)
+				sc->sc_nightmode_confirmed = true;
+			sc->sc_nightmode_pending = false;
+		}
+		if (sc->sc_econocool_pending)
+		{
+			if (opt->econocool == sc->sc_econocool_want)
+				sc->sc_econocool_confirmed = true;
+			sc->sc_econocool_pending = false;
+		}
+
 		if (changed)
 		{
 			MqttPublishSensor();
@@ -2391,6 +3019,12 @@ miel_hvac_apply_widevane(struct miel_hvac_softc *sc, uint8_t wv_raw)
 	    miel_hvac_widevane_map, nitems(miel_hvac_widevane_map)) == NULL)
 		return (MIEL_HVAC_APPLY_BAD_VALUE);
 
+	if (sc->sc_widevane_seen && wv_raw != sc->sc_widevane_last)
+	{
+		sc->sc_widevane_want = wv_raw;
+		sc->sc_widevane_pending = true;
+	}
+
 	update->flags |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
 	update->widevane = wv_raw;
 
@@ -2422,6 +3056,9 @@ miel_hvac_apply_airdirection(struct miel_hvac_softc *sc, uint8_t dir)
 	    && (!sc->sc_caps.cap_vane_v || !sc->sc_has_isee))
 		return (MIEL_HVAC_APPLY_UNSUPPORTED);
 
+	if (miel_hvac_airdirection_sensor_off(sc, dir))
+		return (MIEL_HVAC_APPLY_SENSOR_OFF);
+
 	switch (dir)
 	{
 	case MIEL_HVAC_SETTINGS_AIRDIRECTION_INDIRECT:
@@ -2430,17 +3067,25 @@ miel_hvac_apply_airdirection(struct miel_hvac_softc *sc, uint8_t dir)
 	{
 		struct miel_hvac_msg_update_runstate *rs = &sc->sc_runstate_update;
 
+		miel_hvac_isee_remember(sc);
 		update->flags   |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
 		update->widevane = MIEL_HVAC_SETTINGS_WIDEVANE_ISEE;
+
+		/* The unit ignores indirect / direct (and reports even) while the
+		 * vertical vane is on a fixed position. The remote control sets
+		 * the vertical vane to auto on every i-See selection, so do the same.
+		 * OFF puts the remembered positions back. */
+		update->flags |= htons(MIEL_HVAC_SETTINGS_F_VANE);
+		update->vane   = MIEL_HVAC_SETTINGS_VANE_AUTO;
 
 		rs->eight        = 0x08;
 		rs->flags       |= htons(MIEL_HVAC_RUNSTATE_F_AIRDIRECTION);
 		rs->airdirection = dir;
+		sc->sc_last_airdirection = dir;
 		break;
 	}
 	case MIEL_HVAC_SETTINGS_AIRDIRECTION_OFF:
-		update->flags   |= htons(MIEL_HVAC_SETTINGS_F_WIDEVANE);
-		update->widevane = 0x8c;
+		miel_hvac_isee_off(sc, update);
 		break;
 	}
 
@@ -2452,9 +3097,6 @@ miel_hvac_apply_runstate(struct miel_hvac_softc *sc, uint16_t flag,
 	uint8_t *field, bool on)
 {
 	struct miel_hvac_msg_update_runstate *update = &sc->sc_runstate_update;
-
-	if (sc->sc_caps.sc_caps_valid && !sc->sc_caps.cap_run_state)
-		return (MIEL_HVAC_APPLY_UNSUPPORTED);
 
 	update->eight = 0x08;
 	update->flags |= htons(flag);
@@ -2599,6 +3241,16 @@ miel_hvac_mb_reply(struct miel_hvac_mb_softc *mb, uint8_t *buf, uint16_t len)
 	uint16_t crc;
 	uint32_t since, quiet;
 
+	if (mb->sc_capture)
+	{
+		/* write run on the main loop: hand the PDU back to the RS485 task */
+		if (len > sizeof(mb->sc_cap))
+			len = sizeof(mb->sc_cap);
+		memcpy(mb->sc_cap, buf, len);
+		mb->sc_caplen = len;
+		return;
+	}
+
 	if (mb->sc_no_reply)
 		return;   /* master already re-polled - a late answer would derail it */
 
@@ -2607,10 +3259,10 @@ miel_hvac_mb_reply(struct miel_hvac_mb_softc *mb, uint8_t *buf, uint16_t len)
 	buf[len++] = (uint8_t)(crc >> 8);
 
 	/*
-	 * Modbus RTU turnaround: keep quiet for ~3.5 char times after the last
-	 * received byte so the master (and an auto-direction transceiver) has
-	 * switched from transmit to receive before the response starts.
-	 */
+     * Modbus RTU turnaround: keep quiet for ~3.5 char times after the last
+     * received byte so the master (and an auto-direction transceiver) has
+     * switched from transmit to receive before the response starts.
+     */
 	since = micros() - mb->sc_last_us;
 	quiet = mb->sc_t35_us > 3500 ? 3500 : mb->sc_t35_us;
 	if (since < quiet)
@@ -2626,10 +3278,10 @@ miel_hvac_mb_reply(struct miel_hvac_mb_softc *mb, uint8_t *buf, uint16_t len)
 	else
 	{
 		/*
-		 * Auto-direction transceiver: just queue the frame.  flush() is
-		 * avoided here because on ESP32 it also discards the RX buffer,
-		 * which would drop the next request on a busy bus.
-		 */
+         * Auto-direction transceiver: just queue the frame.  flush() is
+         * avoided here because on ESP32 it also discards the RX buffer,
+         * which would drop the next request on a busy bus.
+         */
 		mb->sc_serial->write(buf, len);
 	}
 }
@@ -2643,7 +3295,9 @@ miel_hvac_mb_exception(struct miel_hvac_mb_softc *mb, uint8_t fc, uint8_t code)
 	r[1] = fc | 0x80;
 	r[2] = code;
 
-	mb->sc_exceptions++;
+	/* the counter belongs to the RS485 task, which counts the captured ones itself */
+	if (!mb->sc_capture)
+		mb->sc_exceptions++;
 	miel_hvac_mb_reply(mb, r, 3);
 }
 
@@ -2678,7 +3332,6 @@ miel_hvac_mb_reg_input(struct miel_hvac_softc *sc, uint16_t addr, bool *ok)
 	bool has_tm  = (sc->sc_timers.type != 0);
 	bool has_st  = (sc->sc_status.type != 0);
 	bool has_sg  = (sc->sc_stage.type != 0);
-	bool has_op  = (sc->sc_options.type != 0);
 
 	*ok = true;
 
@@ -2710,9 +3363,9 @@ miel_hvac_mb_reg_input(struct miel_hvac_softc *sc, uint16_t addr, bool *ok)
 		return (set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK);
 	case 0x0016: return (has_set ? set->prohibit : 0);
 	case 0x0017: return (has_set ? set->airdirection : 0);
-	case 0x0018: return (has_op ? (op->purifier ? 1 : 0) : 0);
-	case 0x0019: return (has_op ? (op->nightmode ? 1 : 0) : 0);
-	case 0x001a: return (has_op ? (op->econocool ? 1 : 0) : 0);
+	case 0x0018: return (sc->sc_purifier_confirmed  ? (op->purifier  ? 1 : 0) : 0);
+	case 0x0019: return (sc->sc_nightmode_confirmed ? (op->nightmode ? 1 : 0) : 0);
+	case 0x001a: return (sc->sc_econocool_confirmed ? (op->econocool ? 1 : 0) : 0);
 
 	case 0x0020:
 		if (!has_rt) return (0);
@@ -2745,6 +3398,17 @@ miel_hvac_mb_reg_input(struct miel_hvac_softc *sc, uint16_t addr, bool *ok)
 		    | rt->operationtime2) & 0xffff));
 	case 0x0029: return ((uint16_t)(int16_t)(sc->sc_remotetemp_half * 5));
 	case 0x002a: return ((uint16_t)(sc->sc_remotetemp_auto_clear_time / 1000));
+	case 0x002b:
+	{
+		uint32_t hours;
+
+		if (!has_rt) return (0);
+		/* the unit counts minutes, a 16-bit register holds 7.4 years of hours */
+		hours = (((uint32_t)rt->operationtime << 16)
+		    | ((uint32_t)rt->operationtime1 << 8)
+		    | rt->operationtime2) / 60;
+		return (hours > 0xffff ? 0xffff : (uint16_t)hours);
+	}
 
 	case 0x0030: return (has_tm ? tm->mode : 0);
 	case 0x0031: return (has_tm ? (uint16_t)tm->onminutes * 10 : 0);
@@ -2807,6 +3471,10 @@ miel_hvac_mb_reg_input(struct miel_hvac_softc *sc, uint16_t addr, bool *ok)
  *   0x000f..0x0017 (40016..40024)  mirror of selected read-only sensor values, so a
  *                                  master that only speaks FC03 can still reach them
  *   0x0018..0x0019 (40025..40026)  error state mirror (input regs 0x0054..0x0055)
+ *   0x001a         (40027)         total energy kWh x10 (input reg 0x0026)
+ *   0x001b..0x001e (40028..40031)  compressor Hz, operating hours, fan speed count,
+ *                                  outdoor temperature x10 (input regs 0x0024, 0x002b,
+ *                                  0x0042, 0x0021)
  */
 #define MIEL_HVAC_MB_HOLD_MIRROR_BASE 0x000f
 static uint16_t
@@ -2828,6 +3496,11 @@ miel_hvac_mb_reg_holding(struct miel_hvac_softc *sc, uint16_t addr, bool *ok)
 		0x0001,   /* 0x0017 (40024) connected to unit 0/1 */
 		0x0054,   /* 0x0018 (40025) error BCD code (8000 = no error) */
 		0x0055,   /* 0x0019 (40026) error packed two-char code */
+		0x0026,   /* 0x001a (40027) total energy kWh x10 */
+		0x0024,   /* 0x001b (40028) compressor frequency Hz */
+		0x002b,   /* 0x001c (40029) operating time hours */
+		0x0042,   /* 0x001d (40030) number of fan speeds */
+		0x0021,   /* 0x001e (40031) outdoor temperature x10 */
 	};
 
 	*ok = true;
@@ -2910,9 +3583,9 @@ miel_hvac_mb_read_bit(struct miel_hvac_softc *sc, uint8_t fc, uint16_t addr, boo
 		switch (addr)
 		{
 		case 0: return (sc->sc_settings.type != 0 && set->power);
-		case 1: return (sc->sc_options.type != 0 && op->purifier);
-		case 2: return (sc->sc_options.type != 0 && op->nightmode);
-		case 3: return (sc->sc_options.type != 0 && op->econocool);
+		case 1: return (sc->sc_purifier_confirmed  && op->purifier);
+		case 2: return (sc->sc_nightmode_confirmed && op->nightmode);
+		case 3: return (sc->sc_econocool_confirmed && op->econocool);
 		case 4: return (sc->sc_remotetemp_active);
 		}
 	}
@@ -2939,12 +3612,74 @@ miel_hvac_mb_write_coil(struct miel_hvac_softc *sc, uint16_t addr, bool on)
 	return (MIEL_HVAC_APPLY_BAD_ADDR);
 }
 
-static void
-miel_hvac_mb_do_read_regs(struct miel_hvac_softc *sc, uint8_t fc)
+/*
+ * Copy the register snapshot.  False when the main loop has not refreshed it for
+ * MIEL_HVAC_MB_SNAP_MAX_AGE_MS (it is hung), so the master gets an exception
+ * rather than readings of unknown age.
+ */
+static bool
+miel_hvac_mb_snap_get(struct miel_hvac_mb_softc *mb, struct miel_hvac_mb_snap *out)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
+	bool ok = false;
+
+	if (xSemaphoreTake(mb->sc_snap_mux, pdMS_TO_TICKS(20)) != pdTRUE)
+		return (false);
+	if (mb->sc_snap_valid
+		&& (uint32_t)(millis() - mb->sc_snap_ms) < MIEL_HVAC_MB_SNAP_MAX_AGE_MS)
+	{
+		memcpy(out, &mb->sc_snap, sizeof(*out));
+		ok = true;
+	}
+	xSemaphoreGive(mb->sc_snap_mux);
+
+	return (ok);
+}
+
+/* The diagnostics counters belong to the RS485 task, so they are read live. */
+static uint16_t
+miel_hvac_mb_snap_input(struct miel_hvac_mb_softc *mb,
+	const struct miel_hvac_mb_snap *snap, uint16_t addr, bool *ok)
+{
+    *ok = true;
+
+	switch (addr)
+	{
+	case 0x0050: return ((uint16_t)mb->sc_requests);
+	case 0x0051: return ((uint16_t)mb->sc_crc_errors);
+	case 0x0052: return ((uint16_t)mb->sc_exceptions);
+	case 0x0053: return ((uint16_t)mb->sc_overruns);
+	}
+	if (addr < MIEL_HVAC_MB_INPUT_COUNT)
+		return (snap->in[addr]);
+
+    *ok = false;
+	return (0);
+}
+
+static uint16_t
+miel_hvac_mb_snap_holding(struct miel_hvac_mb_softc *mb,
+	const struct miel_hvac_mb_snap *snap, uint16_t addr, bool *ok)
+{
+    *ok = true;
+
+	/* mirrors of input registers 0x0050 / 0x0051 (see miel_hvac_mb_reg_holding) */
+	if (addr == 0x0015)
+		return ((uint16_t)mb->sc_requests);
+	if (addr == 0x0016)
+		return ((uint16_t)mb->sc_crc_errors);
+	if (addr < MIEL_HVAC_MB_HOLD_COUNT)
+		return (snap->hold[addr]);
+
+    *ok = false;
+	return (0);
+}
+
+static void
+miel_hvac_mb_do_read_regs(struct miel_hvac_mb_softc *mb, uint8_t fc)
+{
 	uint16_t start = ((uint16_t)mb->sc_buf[2] << 8) | mb->sc_buf[3];
 	uint16_t count = ((uint16_t)mb->sc_buf[4] << 8) | mb->sc_buf[5];
+	struct miel_hvac_mb_snap snap;
 	uint8_t r[MIEL_HVAC_MB_BUFLEN];
 	uint16_t i;
 
@@ -2955,6 +3690,11 @@ miel_hvac_mb_do_read_regs(struct miel_hvac_softc *sc, uint8_t fc)
 		miel_hvac_mb_exception(mb, fc, MIEL_HVAC_MB_EXC_VALUE);
 		return;
 	}
+	if (!miel_hvac_mb_snap_get(mb, &snap))
+	{
+		miel_hvac_mb_exception(mb, fc, MIEL_HVAC_MB_EXC_FAILURE);
+		return;
+	}
 
 	r[0] = mb->sc_address;
 	r[1] = fc;
@@ -2963,8 +3703,8 @@ miel_hvac_mb_do_read_regs(struct miel_hvac_softc *sc, uint8_t fc)
 	{
 		bool ok = true;
 		uint16_t v = (fc == 0x03)
-			? miel_hvac_mb_reg_holding(sc, start + i, &ok)
-			: miel_hvac_mb_reg_input(sc, start + i, &ok);
+			? miel_hvac_mb_snap_holding(mb, &snap, start + i, &ok)
+			: miel_hvac_mb_snap_input(mb, &snap, start + i, &ok);
 		if (!ok)
 		{
 			miel_hvac_mb_exception(mb, fc, MIEL_HVAC_MB_EXC_ADDRESS);
@@ -2978,11 +3718,11 @@ miel_hvac_mb_do_read_regs(struct miel_hvac_softc *sc, uint8_t fc)
 }
 
 static void
-miel_hvac_mb_do_read_bits(struct miel_hvac_softc *sc, uint8_t fc)
+miel_hvac_mb_do_read_bits(struct miel_hvac_mb_softc *mb, uint8_t fc)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
 	uint16_t start = ((uint16_t)mb->sc_buf[2] << 8) | mb->sc_buf[3];
 	uint16_t count = ((uint16_t)mb->sc_buf[4] << 8) | mb->sc_buf[5];
+	struct miel_hvac_mb_snap snap;
 	uint8_t r[MIEL_HVAC_MB_BUFLEN];
 	uint16_t nbytes, i;
 
@@ -2993,6 +3733,11 @@ miel_hvac_mb_do_read_bits(struct miel_hvac_softc *sc, uint8_t fc)
 		miel_hvac_mb_exception(mb, fc, MIEL_HVAC_MB_EXC_VALUE);
 		return;
 	}
+	if (!miel_hvac_mb_snap_get(mb, &snap))
+	{
+		miel_hvac_mb_exception(mb, fc, MIEL_HVAC_MB_EXC_FAILURE);
+		return;
+	}
 
 	nbytes = (count + 7) / 8;
 	r[0] = mb->sc_address;
@@ -3001,23 +3746,26 @@ miel_hvac_mb_do_read_bits(struct miel_hvac_softc *sc, uint8_t fc)
 	memset(&r[3], 0, nbytes);
 	for (i = 0; i < count; i++)
 	{
-		bool ok = true;
-		if (miel_hvac_mb_read_bit(sc, fc, start + i, &ok))
-			r[3 + (i / 8)] |= (1 << (i % 8));
-		if (!ok)
+		uint16_t addr = start + i;
+		uint8_t bits = (fc == 0x02) ? snap.di : snap.coil;
+		uint16_t limit = (fc == 0x02) ? MIEL_HVAC_MB_DI_COUNT : MIEL_HVAC_MB_COIL_COUNT;
+
+		if (addr >= limit)
 		{
 			miel_hvac_mb_exception(mb, fc, MIEL_HVAC_MB_EXC_ADDRESS);
 			return;
 		}
+		if ((bits >> addr) & 1)
+			r[3 + (i / 8)] |= (1 << (i % 8));
 	}
 
 	miel_hvac_mb_reply(mb, r, 3 + nbytes);
 }
 
 static void
-miel_hvac_mb_do_write_single_reg(struct miel_hvac_softc *sc, bool broadcast)
+miel_hvac_mb_do_write_single_reg(struct miel_hvac_softc *sc,
+    struct miel_hvac_mb_softc *mb, bool broadcast)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
 	uint16_t addr = ((uint16_t)mb->sc_buf[2] << 8) | mb->sc_buf[3];
 	uint16_t val  = ((uint16_t)mb->sc_buf[4] << 8) | mb->sc_buf[5];
 	uint8_t res;
@@ -3037,9 +3785,9 @@ miel_hvac_mb_do_write_single_reg(struct miel_hvac_softc *sc, bool broadcast)
 }
 
 static void
-miel_hvac_mb_do_write_multi_reg(struct miel_hvac_softc *sc, bool broadcast)
+miel_hvac_mb_do_write_multi_reg(struct miel_hvac_softc *sc,
+    struct miel_hvac_mb_softc *mb, bool broadcast)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
 	uint16_t start = ((uint16_t)mb->sc_buf[2] << 8) | mb->sc_buf[3];
 	uint16_t count = ((uint16_t)mb->sc_buf[4] << 8) | mb->sc_buf[5];
 	uint8_t bc = mb->sc_buf[6];
@@ -3076,9 +3824,9 @@ miel_hvac_mb_do_write_multi_reg(struct miel_hvac_softc *sc, bool broadcast)
 }
 
 static void
-miel_hvac_mb_do_write_single_coil(struct miel_hvac_softc *sc, bool broadcast)
+miel_hvac_mb_do_write_single_coil(struct miel_hvac_softc *sc,
+    struct miel_hvac_mb_softc *mb, bool broadcast)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
 	uint16_t addr = ((uint16_t)mb->sc_buf[2] << 8) | mb->sc_buf[3];
 	uint16_t val  = ((uint16_t)mb->sc_buf[4] << 8) | mb->sc_buf[5];
 	uint8_t res;
@@ -3104,9 +3852,9 @@ miel_hvac_mb_do_write_single_coil(struct miel_hvac_softc *sc, bool broadcast)
 }
 
 static void
-miel_hvac_mb_do_write_multi_coil(struct miel_hvac_softc *sc, bool broadcast)
+miel_hvac_mb_do_write_multi_coil(struct miel_hvac_softc *sc,
+    struct miel_hvac_mb_softc *mb, bool broadcast)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
 	uint16_t start = ((uint16_t)mb->sc_buf[2] << 8) | mb->sc_buf[3];
 	uint16_t count = ((uint16_t)mb->sc_buf[4] << 8) | mb->sc_buf[5];
 	uint8_t bc = mb->sc_buf[6];
@@ -3168,11 +3916,115 @@ miel_hvac_mb_framelen(const uint8_t *buf, uint16_t len)
 	}
 }
 
-/* Dispatch one CRC-validated request; sc_buf holds the PDU without the CRC. */
+/*
+ * Run one queued write on the main loop.  The same request handlers as before do
+ * the work (they call the miel_hvac_apply_* setters), on the execution context so
+ * that the RS485 task's receive buffer is left alone; the reply they build is
+ * captured and passed back to the task.
+ */
 static void
-miel_hvac_mb_handle(struct miel_hvac_softc *sc)
+miel_hvac_mb_exec_write(struct miel_hvac_softc *sc, const struct miel_hvac_mb_wreq *rq)
 {
 	struct miel_hvac_mb_softc *mb = sc->sc_mb;
+	struct miel_hvac_mb_softc *x = mb->sc_x;
+	bool broadcast = (rq->broadcast != 0);
+
+	memcpy(x->sc_buf, rq->pdu, rq->len);
+	x->sc_len = rq->len;
+	x->sc_caplen = 0;
+	x->sc_capture = true;
+
+	switch (rq->pdu[1])
+	{
+	case 0x05:
+		miel_hvac_mb_do_write_single_coil(sc, x, broadcast);
+		break;
+	case 0x06:
+		miel_hvac_mb_do_write_single_reg(sc, x, broadcast);
+		break;
+	case 0x0f:
+		miel_hvac_mb_do_write_multi_coil(sc, x, broadcast);
+		break;
+	case 0x10:
+		miel_hvac_mb_do_write_multi_reg(sc, x, broadcast);
+		break;
+	}
+
+	x->sc_capture = false;
+
+	mb->sc_wres_len = 0;
+	if (!broadcast && x->sc_caplen > 0)
+	{
+		memcpy(mb->sc_wres, x->sc_cap, x->sc_caplen);
+		mb->sc_wres_len = x->sc_caplen;
+	}
+	mb->sc_wres_seq = rq->seq;
+	xSemaphoreGive(mb->sc_wdone);
+}
+
+/*
+ * RS485 task: hand a CRC-validated write to the main loop and wait a short time
+ * for its result, so the PLC gets the real exception code when there is one.  If
+ * the main loop is stalled the write stays queued and is acknowledged, like a
+ * write made while the unit is not connected yet; it is applied when the main
+ * loop runs again.
+ */
+static void
+miel_hvac_mb_submit_write(struct miel_hvac_mb_softc *mb, bool broadcast)
+{
+	struct miel_hvac_mb_wreq rq;
+	uint8_t fc = mb->sc_buf[1];
+	uint8_t ack[8];   /* 6-byte pdu + 2-byte crc appended by miel_hvac_mb_reply */
+	TickType_t until;
+
+	if (mb->sc_len < 6 || mb->sc_len > sizeof(rq.pdu))
+		return;
+
+	rq.seq = ++mb->sc_wseq;
+	rq.len = mb->sc_len;
+	rq.broadcast = broadcast ? 1 : 0;
+	memcpy(rq.pdu, mb->sc_buf, rq.len);
+	memcpy(ack, mb->sc_buf, 6);
+
+	if (xQueueSend(mb->sc_wq, &rq, 0) != pdTRUE)
+	{
+		if (!broadcast)
+			miel_hvac_mb_exception(mb, fc, MIEL_HVAC_MB_EXC_BUSY);
+		return;
+	}
+	if (broadcast || mb->sc_no_reply)
+		return;   /* nobody is waiting for an answer */
+
+	until = xTaskGetTickCount() + pdMS_TO_TICKS(MIEL_HVAC_MB_WRITE_WAIT_MS);
+	for (;;)
+	{
+		TickType_t now = xTaskGetTickCount();
+		TickType_t left = ((int32_t)(until - now) > 0) ? (until - now) : 0;
+
+		if (xSemaphoreTake(mb->sc_wdone, left) != pdTRUE)
+			break;
+		if (mb->sc_wres_seq == rq.seq)
+		{
+			if (mb->sc_wres_len > 0)
+			{
+				uint8_t r[MIEL_HVAC_MB_BUFLEN];
+				memcpy(r, mb->sc_wres, mb->sc_wres_len);
+				if (r[1] & 0x80)
+					mb->sc_exceptions++;
+				miel_hvac_mb_reply(mb, r, mb->sc_wres_len);
+			}
+			return;
+		}
+		/* result of an earlier write that timed out: keep waiting for ours */
+	}
+
+	miel_hvac_mb_reply(mb, ack, 6);   /* accepted, applied by the main loop */
+}
+
+/* Dispatch one CRC-validated request; sc_buf holds the PDU without the CRC. */
+static void
+miel_hvac_mb_handle(struct miel_hvac_mb_softc *mb)
+{
 	uint8_t fc = mb->sc_buf[1];
 	bool broadcast = (mb->sc_buf[0] == 0);
 
@@ -3183,29 +4035,23 @@ miel_hvac_mb_handle(struct miel_hvac_softc *sc)
 	case 0x01:
 	case 0x02:
 		if (!broadcast)
-			miel_hvac_mb_do_read_bits(sc, fc);
+			miel_hvac_mb_do_read_bits(mb, fc);
 		break;
 	case 0x03:
 	case 0x04:
 		if (!broadcast)
-			miel_hvac_mb_do_read_regs(sc, fc);
+			miel_hvac_mb_do_read_regs(mb, fc);
 		break;
 	/*
-	 * Writes are accepted whether or not the unit is connected yet - the
-	 * update is queued and sent once the link is up, matching the HVACSet*
-	 * console commands.
-	 */
+     * Writes are accepted whether or not the unit is connected yet - the
+     * update is queued and sent once the link is up, matching the HVACSet*
+     * console commands.
+     */
 	case 0x05:
-		miel_hvac_mb_do_write_single_coil(sc, broadcast);
-		break;
 	case 0x06:
-		miel_hvac_mb_do_write_single_reg(sc, broadcast);
-		break;
 	case 0x0f:
-		miel_hvac_mb_do_write_multi_coil(sc, broadcast);
-		break;
 	case 0x10:
-		miel_hvac_mb_do_write_multi_reg(sc, broadcast);
+		miel_hvac_mb_submit_write(mb, broadcast);
 		break;
 	default:
 		if (!broadcast)
@@ -3222,9 +4068,8 @@ miel_hvac_mb_handle(struct miel_hvac_softc *sc)
  * shared bus where our slave also sees every other device's traffic.
  */
 static uint16_t
-miel_hvac_mb_consume(struct miel_hvac_softc *sc)
+miel_hvac_mb_consume(struct miel_hvac_mb_softc *mb)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
 	uint16_t need, crc;
 
 	if (mb->sc_len < 4)
@@ -3256,16 +4101,16 @@ miel_hvac_mb_consume(struct miel_hvac_softc *sc)
 		uint16_t total = mb->sc_len;
 
 		/*
-		 * If another request is already buffered behind this one, the master
-		 * has timed out and re-polled: apply this (stale) request but do not
-		 * put a late response on the bus - it would land on the master's next
-		 * transaction and make that one fail too.
-		 */
+         * If another request is already buffered behind this one, the master
+         * has timed out and re-polled: apply this (stale) request but do not
+         * put a late response on the bus - it would land on the master's next
+         * transaction and make that one fail too.
+         */
 		mb->sc_no_reply = (total > need
-		    && (mb->sc_buf[need] == mb->sc_address || mb->sc_buf[need] == 0));
+			&& (mb->sc_buf[need] == mb->sc_address || mb->sc_buf[need] == 0));
 
 		mb->sc_len = need - 2;       /* handlers see the PDU without the CRC */
-		miel_hvac_mb_handle(sc);
+		miel_hvac_mb_handle(mb);
 		mb->sc_len = total;
 		mb->sc_no_reply = false;
 	}
@@ -3274,10 +4119,10 @@ miel_hvac_mb_consume(struct miel_hvac_softc *sc)
 	return (need);
 }
 
+/* Read and parse whatever has arrived on the RS485 port (RS485 task). */
 static void
-miel_hvac_mb_loop(struct miel_hvac_softc *sc)
+miel_hvac_mb_rx(struct miel_hvac_mb_softc *mb)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
 	TasmotaSerial *serial = mb->sc_serial;
 	int avail;
 
@@ -3301,7 +4146,7 @@ miel_hvac_mb_loop(struct miel_hvac_softc *sc)
 
 		for (;;)
 		{
-			uint16_t used = miel_hvac_mb_consume(sc);
+			uint16_t used = miel_hvac_mb_consume(mb);
 			uint16_t rem;
 
 			if (used == 0)
@@ -3322,21 +4167,85 @@ miel_hvac_mb_loop(struct miel_hvac_softc *sc)
 	}
 }
 
+/* RS485 task body: poll the port every millisecond, independent of the main loop. */
+static void
+miel_hvac_mb_task(void *arg)
+{
+	struct miel_hvac_mb_softc *mb = (struct miel_hvac_mb_softc *)arg;
+
+	while (!mb->sc_stop)
+	{
+		miel_hvac_mb_rx(mb);
+		vTaskDelay(1);
+	}
+
+	mb->sc_task_done = true;
+	vTaskDelete(NULL);
+}
+
+/* Build the register snapshot the RS485 task answers reads from (main loop). */
+static void
+miel_hvac_mb_snapshot(struct miel_hvac_softc *sc)
+{
+	struct miel_hvac_mb_softc *mb = sc->sc_mb;
+	struct miel_hvac_mb_snap s;
+	bool ok;
+	uint16_t a;
+
+	for (a = 0; a < MIEL_HVAC_MB_INPUT_COUNT; a++)
+		s.in[a] = miel_hvac_mb_reg_input(sc, a, &ok);
+	for (a = 0; a < MIEL_HVAC_MB_HOLD_COUNT; a++)
+		s.hold[a] = miel_hvac_mb_reg_holding(sc, a, &ok);
+	s.di = 0;
+	for (a = 0; a < MIEL_HVAC_MB_DI_COUNT; a++)
+		if (miel_hvac_mb_read_bit(sc, 0x02, a, &ok))
+			s.di |= (1 << a);
+	s.coil = 0;
+	for (a = 0; a < MIEL_HVAC_MB_COIL_COUNT; a++)
+		if (miel_hvac_mb_read_bit(sc, 0x01, a, &ok))
+			s.coil |= (1 << a);
+
+	mb->sc_snap_built_ms = millis();
+	if (xSemaphoreTake(mb->sc_snap_mux, pdMS_TO_TICKS(10)) == pdTRUE)
+	{
+		memcpy(&mb->sc_snap, &s, sizeof(s));
+		mb->sc_snap_ms = mb->sc_snap_built_ms;
+		mb->sc_snap_valid = true;
+		xSemaphoreGive(mb->sc_snap_mux);
+	}
+}
+
+/* Main loop part of the Modbus slave: run queued writes, keep the snapshot fresh. */
+static void
+miel_hvac_mb_loop(struct miel_hvac_softc *sc)
+{
+	struct miel_hvac_mb_softc *mb = sc->sc_mb;
+	struct miel_hvac_mb_wreq rq;
+	bool dirty = false;
+
+	while (xQueueReceive(mb->sc_wq, &rq, 0) == pdTRUE)
+	{
+		miel_hvac_mb_exec_write(sc, &rq);
+		dirty = true;
+	}
+
+	if (dirty || !mb->sc_snap_valid
+		|| (uint32_t)(millis() - mb->sc_snap_built_ms) >= MIEL_HVAC_MB_SNAP_PERIOD_MS)
+		miel_hvac_mb_snapshot(sc);
+}
+
+static void miel_hvac_mb_init(struct miel_hvac_softc *sc);
+static void miel_hvac_mb_deinit(struct miel_hvac_softc *sc);
+
 static void
 miel_hvac_mb_apply_config(struct miel_hvac_softc *sc)
 {
-	struct miel_hvac_mb_softc *mb = sc->sc_mb;
-
-	if (mb == NULL)
+	if (sc->sc_mb == NULL)
 		return;
 
-	mb->sc_address  = Settings->miel_hvac_mb_address;
-	mb->sc_sconfig  = Settings->miel_hvac_mb_sconfig;
-	mb->sc_baudrate = (uint32_t)Settings->miel_hvac_mb_baudrate * 300;
-	mb->sc_t35_us   = miel_hvac_mb_t35_us(mb->sc_baudrate);
-	mb->sc_len      = 0;
-	mb->sc_serial->begin(mb->sc_baudrate, ConvertSerialConfig(mb->sc_sconfig));
-	mb->sc_last_us  = micros();
+	/* the serial port belongs to the RS485 task: stop it, then start afresh */
+	miel_hvac_mb_deinit(sc);
+	miel_hvac_mb_init(sc);
 }
 
 static void
@@ -3358,9 +4267,26 @@ miel_hvac_mb_settings_clamp(void)
 }
 
 static void
+miel_hvac_mb_free(struct miel_hvac_mb_softc *mb)
+{
+	if (mb->sc_x != NULL)
+		free(mb->sc_x);
+	if (mb->sc_wq != NULL)
+		vQueueDelete(mb->sc_wq);
+	if (mb->sc_wdone != NULL)
+		vSemaphoreDelete(mb->sc_wdone);
+	if (mb->sc_snap_mux != NULL)
+		vSemaphoreDelete(mb->sc_snap_mux);
+	if (mb->sc_serial != NULL)
+		delete mb->sc_serial;
+	free(mb);
+}
+
+static void
 miel_hvac_mb_init(struct miel_hvac_softc *sc)
 {
 	struct miel_hvac_mb_softc *mb;
+	struct miel_hvac_mb_softc *x;
 
 	if (sc->sc_mb != NULL)
 		return;
@@ -3370,12 +4296,16 @@ miel_hvac_mb_init(struct miel_hvac_softc *sc)
 		return;
 
 	mb = (struct miel_hvac_mb_softc *)calloc(1, sizeof(*mb));
-	if (mb == NULL)
+	x  = (struct miel_hvac_mb_softc *)calloc(1, sizeof(*x));
+	if (mb == NULL || x == NULL)
 	{
 		AddLog(LOG_LEVEL_ERROR, PSTR(MIEL_HVAC_LOGNAME
 			": modbus: unable to allocate state"));
+		free(x);
+		free(mb);
 		return;
 	}
+	mb->sc_x = x;
 
 	miel_hvac_mb_settings_clamp();
 
@@ -3384,18 +4314,28 @@ miel_hvac_mb_init(struct miel_hvac_softc *sc)
 	mb->sc_baudrate = (uint32_t)Settings->miel_hvac_mb_baudrate * 300;
 	mb->sc_t35_us   = miel_hvac_mb_t35_us(mb->sc_baudrate);
 	mb->sc_txen_pin = PinUsed(GPIO_MIEL_HVAC_MB_TXEN) ? Pin(GPIO_MIEL_HVAC_MB_TXEN) : -1;
+	x->sc_address   = mb->sc_address;
 
-	/* Large RX buffer: on a shared bus we also see every other slave's
-	 * traffic and FUNC_LOOP can be milliseconds late. */
+	mb->sc_wq       = xQueueCreate(MIEL_HVAC_MB_WRITE_QUEUE, sizeof(struct miel_hvac_mb_wreq));
+	mb->sc_wdone    = xSemaphoreCreateBinary();
+	mb->sc_snap_mux = xSemaphoreCreateMutex();
+	if (mb->sc_wq == NULL || mb->sc_wdone == NULL || mb->sc_snap_mux == NULL)
+	{
+		AddLog(LOG_LEVEL_ERROR, PSTR(MIEL_HVAC_LOGNAME
+			": modbus: unable to allocate queues"));
+		miel_hvac_mb_free(mb);
+		return;
+	}
+
+	/* Large RX buffer: on a shared bus we also see every other slave's traffic. */
 	mb->sc_serial = new TasmotaSerial(Pin(GPIO_MIEL_HVAC_MB_RX),
-	    Pin(GPIO_MIEL_HVAC_MB_TX), 2, 0, 1024);
+		Pin(GPIO_MIEL_HVAC_MB_TX), 2, 0, 1024);
 	if (!mb->sc_serial->begin(mb->sc_baudrate,
-	    ConvertSerialConfig(mb->sc_sconfig)))
+		ConvertSerialConfig(mb->sc_sconfig)))
 	{
 		AddLog(LOG_LEVEL_ERROR, PSTR(MIEL_HVAC_LOGNAME
 			": modbus: unable to begin serial (baudrate %u)"), mb->sc_baudrate);
-		delete mb->sc_serial;
-		free(mb);
+		miel_hvac_mb_free(mb);
 		return;
 	}
 
@@ -3407,20 +4347,50 @@ miel_hvac_mb_init(struct miel_hvac_softc *sc)
 	mb->sc_last_us = micros();
 	sc->sc_mb = mb;
 
+	/* the snapshot must exist before the task can answer the first read */
+	miel_hvac_mb_snapshot(sc);
+
+	if (xTaskCreatePinnedToCore(miel_hvac_mb_task, "mielmb", MIEL_HVAC_MB_TASK_STACK,
+		mb, MIEL_HVAC_MB_TASK_PRIO, &mb->sc_task, tskNO_AFFINITY) != pdPASS)
+	{
+		AddLog(LOG_LEVEL_ERROR, PSTR(MIEL_HVAC_LOGNAME
+			": modbus: unable to start the RS485 task"));
+		sc->sc_mb = nullptr;
+		miel_hvac_mb_free(mb);
+		return;
+	}
+
 	AddLog(LOG_LEVEL_INFO, PSTR(MIEL_HVAC_LOGNAME
-		": modbus RTU slave: address %u, %u baud, UART%d"),
+		": modbus RTU slave: address %u, %u baud, UART%d, own task"),
 		mb->sc_address, mb->sc_baudrate, mb->sc_serial->getUart());
 }
 
 static void
 miel_hvac_mb_deinit(struct miel_hvac_softc *sc)
 {
-	if (sc->sc_mb == NULL)
+	struct miel_hvac_mb_softc *mb = sc->sc_mb;
+	uint32_t waited = 0;
+
+	if (mb == NULL)
 		return;
 
-	delete sc->sc_mb->sc_serial;
-	free(sc->sc_mb);
+	/* stop the RS485 task first: it owns the serial port and the queues */
+	mb->sc_stop = true;
+	while (!mb->sc_task_done && waited < 1000)
+	{
+		delay(5);
+		waited += 5;
+	}
+	if (!mb->sc_task_done)
+	{
+		/* should not happen; never free memory a running task still uses */
+		AddLog(LOG_LEVEL_ERROR, PSTR(MIEL_HVAC_LOGNAME
+			": modbus: RS485 task did not stop"));
+		return;
+	}
+
 	sc->sc_mb = nullptr;
+	miel_hvac_mb_free(mb);
 }
 
 /* console commands */
@@ -3458,7 +4428,10 @@ miel_hvac_cmnd_modbus_address(void)
 		}
 		Settings->miel_hvac_mb_address = (uint8_t)v;
 		if (sc->sc_mb != NULL)
+		{
 			sc->sc_mb->sc_address = (uint8_t)v;
+			sc->sc_mb->sc_x->sc_address = (uint8_t)v;
+		}
 	}
 
 	ResponseCmndNumber(Settings->miel_hvac_mb_address);
@@ -3546,6 +4519,13 @@ miel_hvac_pre_init(void)
 	}
 
 	memset(sc, 0, sizeof(*sc));
+
+	/* There is no reliable C9 bit that says whether a horizontal/wide vane
+	 * exists.  Default to supported so capable units get the control
+	 * immediately.  A real rejected position change can later provide
+	 * positive evidence that the unit has no horizontal vane and clear this. */
+	sc->sc_has_widevane = true;
+
 	sc->sc_remotetemp_auto_clear_time = 10000;
 	miel_hvac_init_update_settings(&sc->sc_settings_update);
 
@@ -3621,7 +4601,15 @@ miel_hvac_sensor(struct miel_hvac_softc *sc)
 
 	/* Settings (power, mode, temp, fan, vane, widevane, prohibit, purifier, nightmode) */
 	if (sc->sc_settings.type != 0)
+	{
+		const char *ha_action;
+
 		miel_hvac_append_settings_json(sc);
+
+		ha_action = miel_hvac_ha_action(sc);
+		if (ha_action != NULL)
+			ResponseAppend_P(PSTR(",\"HAAction\":\"%s\""), ha_action);
+	}
 
 	/* Room temperature */
 	if (sc->sc_roomtemp.type != 0)
@@ -3795,8 +4783,7 @@ miel_hvac_sensor(struct miel_hvac_softc *sc)
 	}
 
 	/* Options raw hex — Purifier/NightMode/EconoCool already in settings block above. */
-	if ((!sc->sc_caps.sc_caps_valid || sc->sc_caps.cap_run_state)
-		&& sc->sc_options.type != 0)
+	if (sc->sc_options_confirmed)
 	{
 		char hex[(sizeof(sc->sc_options) + 1) * 2];
 		ResponseAppend_P(PSTR(",\"OptionsHex\":\"%s\""),
@@ -3815,6 +4802,7 @@ miel_hvac_sensor(struct miel_hvac_softc *sc)
 			"\"ModeDrySupported\":\"%s\","
 			"\"ModeFanSupported\":\"%s\","
 			"\"VaneVSupported\":\"%s\","
+			"\"VaneHSupported\":\"%s\","
 			"\"SwingSupported\":\"%s\","
 			"\"FanAutoSupported\":\"%s\","
 			"\"OutdoorTemperatureSupported\":\"%s\","
@@ -3826,15 +4814,20 @@ miel_hvac_sensor(struct miel_hvac_softc *sc)
 			caps->cap_mode_dry     ? "on" : "off",
 			caps->cap_mode_fan     ? "on" : "off",
 			caps->cap_vane_v       ? "on" : "off",
+			sc->sc_has_widevane    ? "on" : "off",
 			caps->cap_vane_swing   ? "on" : "off",
 			caps->cap_fan_auto     ? "on" : "off",
 			caps->cap_outdoor_temp ? "on" : "off",
 			/* AirDirection requires cap_vane_v and an observed i-See sensor.
 			 * It works independently of cap_run_state. */
 			(!caps->cap_vane_v || !sc->sc_has_isee) ? "not_supported" : "on",
-			caps->cap_run_state    ? "on" : "not_supported",
-			caps->cap_run_state    ? "on" : "not_supported",
-			caps->cap_run_state    ? "on" : "not_supported");
+			/* cap_run_state (0xC9 byte 9 bit 0x10) is undocumented per mUART
+			 * and not a reliable capability indicator. Not all units that
+			 * answer 0x42 support all three of these, so each is reported
+			 * independently based on its own round-trip-confirmed flag. */
+			sc->sc_purifier_confirmed  ? "on" : "not_supported",
+			sc->sc_nightmode_confirmed ? "on" : "not_supported",
+			sc->sc_econocool_confirmed ? "on" : "not_supported");
 
 		if (caps->cap_temp_ranges)
 		{
@@ -3951,9 +4944,10 @@ miel_hvac_web_ro(bool js, const char *id, const char *label, const char *value)
 
 /*
  * Read-only state table shown inside the control-panel card, below the
- * controls (matching the design proposal).  Called once with js=false to
- * lay it out, then every Settings->web_refresh ms with js=true to refresh
- * the values live.
+ * controls: Room Temp, operation stage, compressor, power, energy and the
+ * error state, in that order.  Called once with js=false to lay it out,
+ * then every Settings->web_refresh ms with js=true to refresh the values
+ * live.
  */
 static void
 miel_hvac_web_readout(struct miel_hvac_softc *sc, bool js)
@@ -3961,10 +4955,12 @@ miel_hvac_web_readout(struct miel_hvac_softc *sc, bool js)
 	const struct miel_hvac_data_settings *set = &sc->sc_settings.data.settings;
 	uint8_t traw = (set->temp05 != 0) ? set->temp05 : set->temp;
 	const char *name;
-	const char *vh;
-	char vhbuf[8];
 	char val[48];
 	char buf[33];
+
+	/* Needed by the control-sync block below, not by any row in this table. */
+	bool wv_isee = (set->widevane == 0x80 || set->widevane == 0x28
+	             || set->widevane == 0xaa);
 
 	if (!js)
 		WSContentSend_P(PSTR("<div class='hp-ro-w'><table class='hp-ro'>"));
@@ -3984,63 +4980,6 @@ miel_hvac_web_readout(struct miel_hvac_softc *sc, bool js)
 		miel_hvac_web_ro(js, "hvro_room", "Room Temp", val);
 	}
 
-	dtostrfd(ConvertTemp(miel_hvac_temp2deg(sc->sc_temp_type, traw)),
-		Settings->flag2.temperature_resolution, buf);
-	miel_hvac_dsep(buf);
-	snprintf_P(val, sizeof(val), PSTR("%s " D_UNIT_DEGREE "%c"), buf, TempUnit());
-	miel_hvac_web_ro(js, "hvro_set", "Set Temp", val);
-
-	name = set->power
-		? miel_hvac_map_byval(set->mode & MIEL_HVAC_SETTINGS_MODE_MASK,
-			miel_hvac_mode_map, nitems(miel_hvac_mode_map))
-		: "off";
-	miel_hvac_web_ro(js, "hvro_mode", "Mode", name != NULL ? name : "-");
-
-	name = miel_hvac_map_byval(set->fan,
-		miel_hvac_fan_map, nitems(miel_hvac_fan_map));
-	miel_hvac_web_ro(js, "hvro_fan", "Fan", name != NULL ? name : "-");
-
-	name = miel_hvac_map_byval(set->vane,
-		miel_hvac_vane_map, nitems(miel_hvac_vane_map));
-	if (name == NULL)
-		name = "auto";
-
-	bool wv_isee = (set->widevane == 0x80 || set->widevane == 0x28
-	             || set->widevane == 0xaa);
-
-	if (wv_isee)
-		vh = "isee";
-	else
-	{
-		vh = miel_hvac_map_byval(set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK,
-			miel_hvac_widevane_map, nitems(miel_hvac_widevane_map));
-		if (vh == NULL)
-		{
-			snprintf_P(vhbuf, sizeof(vhbuf), PSTR("0x%02x"), set->widevane);
-			vh = vhbuf;
-		}
-	}
-	snprintf_P(val, sizeof(val), PSTR("%s / %s"), name, vh);
-	miel_hvac_web_ro(js, "hvro_vane", "Vane V / H", val);
-
-	/* Air Direction — separate i-See function; "off" unless wide vane is
-	 * in i-See mode.  Shown only when the unit supports it. */
-	if (!sc->sc_caps.sc_caps_valid
-	    || (sc->sc_caps.cap_vane_v && sc->sc_has_isee))
-	{
-		const char *ad = wv_isee
-			? miel_hvac_map_byval(set->airdirection,
-				miel_hvac_airdirection_map, nitems(miel_hvac_airdirection_map))
-			: "off";
-		miel_hvac_web_ro(js, "hvro_dir", "Air Direction",
-			ad != NULL ? ad : "off");
-	}
-
-	name = miel_hvac_map_byval(set->prohibit,
-		miel_hvac_prohibit_map, nitems(miel_hvac_prohibit_map));
-	miel_hvac_web_ro(js, "hvro_prohibit", "Prohibit",
-		name != NULL ? name : "off");
-
 	if (sc->sc_stage.type != 0)
 	{
 		name = miel_hvac_map_byval(sc->sc_stage.data.stage.operation,
@@ -4054,8 +4993,12 @@ miel_hvac_web_readout(struct miel_hvac_softc *sc, bool js)
 	{
 		const struct miel_hvac_data_status *st = &sc->sc_status.data.status;
 
+		name = miel_hvac_map_byval(st->compressor,
+			miel_hvac_compressor_map, nitems(miel_hvac_compressor_map));
+		miel_hvac_web_ro(js, "hvro_comp", "Compressor", name != NULL ? name : "off");
+
 		snprintf_P(val, sizeof(val), PSTR("%u Hz"), st->compressorfrequency);
-		miel_hvac_web_ro(js, "hvro_comp", "Compressor", val);
+		miel_hvac_web_ro(js, "hvro_freq", "Frequency", val);
 
 		if (sc->sc_has_energy)
 		{
@@ -4075,6 +5018,38 @@ miel_hvac_web_readout(struct miel_hvac_softc *sc, bool js)
 		}
 	}
 
+	/* Error state (0x04).  8000 is the spec's "no error" code, shown as
+	 * text rather than the number, other codes are shown as the packed
+	 * BCD value SENSOR also uses (6999 = bad indoor-unit communication,
+	 * and so on per the spec). */
+	if (sc->sc_error.type != 0)
+	{
+		const struct miel_hvac_data_error *er = &sc->sc_error.data.error;
+		uint16_t ec = ((uint16_t)er->code << 8) | er->code1;
+
+		if (ec == 0x8000)
+			miel_hvac_web_ro(js, "hvro_err", "Error", "no");
+		else
+		{
+			snprintf_P(val, sizeof(val), PSTR("%04X"), ec);
+			miel_hvac_web_ro(js, "hvro_err", "Error", val);
+		}
+	}
+
+	/* Timer on/off (0x62 0x05) — read-only, see miel_hvac_web_timer_hhmm() */
+	if (sc->sc_timers.type != 0)
+	{
+		const struct miel_hvac_data_timers *tm = &sc->sc_timers.data.timers;
+		char on_hhmm[6], off_hhmm[6];
+
+		miel_hvac_web_timer_hhmm(tm->mode & MIEL_HVAC_TIMER_MODE_ON,
+			tm->onminutesremaining, on_hhmm, sizeof(on_hhmm));
+		miel_hvac_web_timer_hhmm(tm->mode & MIEL_HVAC_TIMER_MODE_OFF,
+			tm->offminutesremaining, off_hhmm, sizeof(off_hhmm));
+		snprintf_P(val, sizeof(val), PSTR("%s/%s"), on_hhmm, off_hhmm);
+		miel_hvac_web_ro(js, "hvro_timer", "Timer On/Off", val);
+	}
+
 	if (js)
 	{
 		/*
@@ -4090,7 +5065,7 @@ miel_hvac_web_readout(struct miel_hvac_softc *sc, bool js)
 				miel_hvac_fan_map, nitems(miel_hvac_fan_map));
 			const char *vn = miel_hvac_map_byval(set->vane,
 				miel_hvac_vane_map, nitems(miel_hvac_vane_map));
-			const char *wn = wv_isee ? NULL
+			const char *wn = wv_isee ? "isee"
 				: miel_hvac_map_byval(set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK,
 					miel_hvac_widevane_map, nitems(miel_hvac_widevane_map));
 			const char *ad = wv_isee
@@ -4111,10 +5086,18 @@ miel_hvac_web_readout(struct miel_hvac_softc *sc, bool js)
 				WSContentSend_P(PSTR("S('hvf','%s');"), fn);
 			if (vn != NULL)
 				WSContentSend_P(PSTR("S('hvv','%s');"), vn);
+			/* add or remove I-See before the current value is selected */
+			WSContentSend_P(PSTR("var h=eb('hvh'),o=h&&h.querySelector('option[value=isee]');"));
+			if (sc->sc_has_isee && sc->sc_isee_control)
+				WSContentSend_P(PSTR("if(h&&!o)h.add(new Option('I-See','isee'));"));
+			else
+				WSContentSend_P(PSTR("if(o)o.remove();"));
 			if (wn != NULL)
 				WSContentSend_P(PSTR("S('hvh','%s');"), wn);
 			if (ad != NULL)
 				WSContentSend_P(PSTR("S('hvd','%s');"), ad);
+			WSContentSend_P(PSTR("if(eb('hvdw'))eb('hvdw').style.display='%s';"),
+				sc->sc_isee_control ? "" : "none");
 			if (pr != NULL)
 				WSContentSend_P(PSTR("S('hvpr','%s');"), pr);
 
@@ -4283,28 +5266,29 @@ miel_hvac_web_optlabel(const char *name)
 		{ "auto",         "Auto"          },
 		{ "quiet",        "Quiet"         },
 		{ "up",           "Up"            },
-		{ "up_middle",    "Up-Middle"     },
+		{ "up_middle",    "Up Middle"     },
 		{ "center",       "Center"        },
-		{ "down_middle",  "Down-Middle"   },
+		{ "down_middle",  "Down Middle"   },
 		{ "down",         "Down"          },
 		{ "swing",        "Swing"         },
 		{ "left",         "Left"          },
-		{ "left_middle",  "Left-Middle"   },
+		{ "left_middle",  "Left Middle"   },
 		{ "right",        "Right"         },
-		{ "right_middle", "Right-Middle"  },
-		{ "left_center",  "Left-Center"   },
-		{ "right_center", "Right-Center"  },
+		{ "right_middle", "Right Middle"  },
+		{ "left_center",  "Left Center"   },
+		{ "right_center", "Right Center"  },
 		{ "split",        "Split"         },
+		{ "isee",         "I-See"         },
 		{ "even",         "Even"          },
 		{ "indirect",     "Indirect"      },
 		{ "direct",       "Direct"        },
 		{ "off",          "Off"           },
 		{ "power",        "Power"         },
 		{ "mode",         "Mode"          },
-		{ "mode_power",   "Mode-Power"    },
+		{ "mode_power",   "Mode Power"    },
 		{ "temp",         "Temp"          },
-		{ "temp_power",   "Temp-Power"    },
-		{ "temp_mode",    "Temp-Mode"     },
+		{ "temp_power",   "Temp Power"    },
+		{ "temp_mode",    "Temp Mode"     },
 		{ "all",          "All"           },
 	};
 	static char buf[24];
@@ -4355,6 +5339,28 @@ miel_hvac_web_select(const char *label, const char *id, const char *key,
 	}
 
 	WSContentSend_P(PSTR("</select></div>"));
+}
+
+/*
+ * Timer on/off (0x62 0x05), read-only.  The unit only reports how many
+ * minutes remain until a side fires, so the displayed clock time is that
+ * plus Tasmota's local clock, wrapping past midnight.  No reference
+ * implementation (SwiCago, ESPHome mitsubishi_itp/mitsubishiheatpump,
+ * muart-group) documents a way to write the plug timer over CN105, only
+ * to read it back.
+ */
+static void
+miel_hvac_web_timer_hhmm(bool active, uint8_t remaining_x10, char *out, size_t len)
+{
+	if (active && RtcTime.valid)
+	{
+		uint16_t now = RtcTime.hour * 60 + RtcTime.minute;
+		uint16_t t = (now + (uint16_t)remaining_x10 * 10) % 1440;
+
+		snprintf_P(out, len, PSTR("%02u:%02u"), t / 60, t % 60);
+	}
+	else
+		snprintf_P(out, len, PSTR("off"));
 }
 
 static void
@@ -4446,9 +5452,12 @@ miel_hvac_web_panel(struct miel_hvac_softc *sc)
 		"onchange='hvsl(this.value)'></div>"),
 		tbuf, tlo, thi, sc->sc_temp_type ? "0.5" : "1", tbuf);
 
-	/* Fan speed */
+	/* Fan speed — numbered speeds are capped to the fan count reported by
+	 * the C9 Base Capabilities response, same as the HA discovery
+	 * fan_modes list. Quiet is only offered once fan_count is confirmed to
+	 * be 5, the same threshold SetFanSpeed itself enforces. */
 	{
-		uint8_t fskip[3];
+		uint8_t fskip[5];
 		size_t nf = 0;
 		uint8_t fc = miel_hvac_get_fan_count(sc);
 
@@ -4456,6 +5465,10 @@ miel_hvac_web_panel(struct miel_hvac_softc *sc)
 			fskip[nf++] = MIEL_HVAC_SETTINGS_FAN_AUTO;
 		if (fc != 0 && fc < 5)
 			fskip[nf++] = MIEL_HVAC_SETTINGS_FAN_QUIET;
+		if (fc != 0 && fc < 2)
+			fskip[nf++] = MIEL_HVAC_SETTINGS_FAN_2;
+		if (fc != 0 && fc < 3)
+			fskip[nf++] = MIEL_HVAC_SETTINGS_FAN_3;
 		if (fc != 0 && fc < 4)
 			fskip[nf++] = MIEL_HVAC_SETTINGS_FAN_4;
 
@@ -4478,30 +5491,51 @@ miel_hvac_web_panel(struct miel_hvac_softc *sc)
 			set->vane, vskip, nv);
 	}
 
-	/* Vane horizontal / wide vane */
+	/* i-See is a distinct high-bit marker (0x80), or one of two odd values
+	 * (0x28/0xaa) seen in the wild -- none fall within
+	 * MIEL_HVAC_SETTINGS_WIDEVANE_MASK's low nibble, so it must be checked
+	 * before masking, not after (masking it away is what previously made
+	 * the Vane horizontal selector never show I-See as current). */
+	bool wv_isee = (set->widevane == 0x80 || set->widevane == 0x28
+	             || set->widevane == 0xaa);
+
+	/* Vane horizontal / wide vane — available by default because C9 has no
+	 * reliable horizontal-vane capability bit.  It is hidden only after a
+	 * real CN105 position-change request is positively rejected by read-back.
+	 * I-See remains separately gated as before. */
+	if (sc->sc_has_widevane)
 	{
-		static const uint8_t hskip[] = { MIEL_HVAC_SETTINGS_WIDEVANE_ISEE };
+		uint8_t vhcur = wv_isee ? MIEL_HVAC_SETTINGS_WIDEVANE_ISEE
+			: (set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK);
 
 		miel_hvac_web_select("Vane horizontal", "hvh", MIEL_HVAC_WEBARG_VANEH,
 			miel_hvac_widevane_map, nitems(miel_hvac_widevane_map),
-			set->widevane & MIEL_HVAC_SETTINGS_WIDEVANE_MASK,
-			hskip, nitems(hskip));
+			vhcur, NULL, 0);
+
+		/* I-See is offered only while the i-See control is on,
+		 * FUNC_WEB_SENSOR adds or removes it later */
+		if (!cv || !caps->cap_vane_v || !sc->sc_has_isee || !sc->sc_isee_control)
+			WSContentSend_P(PSTR("<script>var o=document.querySelector("
+				"'#hvh option[value=isee]');if(o)o.remove();</script>"));
 	}
 
-	/* Air direction (i-See) — separate function; needs a vertical vane and
-	 * an observed i-See sensor.  Direction is only meaningful while the wide
+	/* Air direction (i-See) — separate function; needs a confirmed vertical
+	 * vane and an observed i-See sensor, same isee_capable gate as the HA
+	 * discovery preset_modes.  Direction is only meaningful while the wide
 	 * vane is in i-See mode; otherwise the control reads "off". */
-	if (!cv || (caps->cap_vane_v && sc->sc_has_isee))
+	if (cv && caps->cap_vane_v && sc->sc_has_isee)
 	{
-		bool wv_isee = (set->widevane == 0x80 || set->widevane == 0x28
-		             || set->widevane == 0xaa);
 		uint8_t adcur = wv_isee
 			? set->airdirection
 			: MIEL_HVAC_SETTINGS_AIRDIRECTION_OFF;
 
+		/* Hidden while the i-See control is off, FUNC_WEB_SENSOR toggles it */
+		WSContentSend_P(PSTR("<div id='hvdw'%s>"),
+			sc->sc_isee_control ? "" : " style='display:none'");
 		miel_hvac_web_select("Air direction", "hvd", MIEL_HVAC_WEBARG_AIRDIR,
 			miel_hvac_airdirection_map, nitems(miel_hvac_airdirection_map),
 			adcur, NULL, 0);
+		WSContentSend_P(PSTR("</div>"));
 	}
 
 	/* Prohibit — lock out RC changes (power / mode / temperature) */
@@ -4509,21 +5543,27 @@ miel_hvac_web_panel(struct miel_hvac_softc *sc)
 		miel_hvac_prohibit_map, nitems(miel_hvac_prohibit_map),
 		set->prohibit, NULL, 0);
 
-	/* Purifier / Night mode / EconoCool (0x08 Set Run State) */
-	if (!cv || caps->cap_run_state)
+	/* Purifier / Night mode / EconoCool (0x08 Set Run State).
+	 * cap_run_state is undocumented/unreliable, so don't gate on it.
+	 * Not all units that answer 0x42 support all three, so each button
+	 * only appears once its own round-trip-confirmed flag is set. */
+	if (sc->sc_purifier_confirmed || sc->sc_nightmode_confirmed
+	    || sc->sc_econocool_confirmed)
 	{
 		const struct miel_hvac_data_options *opt = &sc->sc_options.data.options;
-		bool have = (sc->sc_options.type != 0);
 
 		WSContentSend_P(PSTR("<div class='hp-field'>"));
 		miel_hvac_web_label("Options");
 		WSContentSend_P(PSTR("<div class='hp-toggles'>"));
-		miel_hvac_web_optbtn(MIEL_HVAC_WEBARG_PURIFY, "Purifier",
-			have && opt->purifier == MIEL_HVAC_OPTIONS_PURIFIER_ON);
-		miel_hvac_web_optbtn(MIEL_HVAC_WEBARG_NIGHT, "Night",
-			have && opt->nightmode == MIEL_HVAC_OPTIONS_NIGHTMODE_ON);
-		miel_hvac_web_optbtn(MIEL_HVAC_WEBARG_ECONO, "EconoCool",
-			have && opt->econocool == MIEL_HVAC_OPTIONS_ECONOCOOL_ON);
+		if (sc->sc_purifier_confirmed)
+			miel_hvac_web_optbtn(MIEL_HVAC_WEBARG_PURIFY, "Purifier",
+				opt->purifier == MIEL_HVAC_OPTIONS_PURIFIER_ON);
+		if (sc->sc_nightmode_confirmed)
+			miel_hvac_web_optbtn(MIEL_HVAC_WEBARG_NIGHT, "Night",
+				opt->nightmode == MIEL_HVAC_OPTIONS_NIGHTMODE_ON);
+		if (sc->sc_econocool_confirmed)
+			miel_hvac_web_optbtn(MIEL_HVAC_WEBARG_ECONO, "EconoCool",
+				opt->econocool == MIEL_HVAC_OPTIONS_ECONOCOOL_ON);
 		WSContentSend_P(PSTR("</div></div>"));
 	}
 
@@ -4817,22 +5857,30 @@ miel_hvac_tick(struct miel_hvac_softc *sc)
 			&sc->sc_runstate_update;
 		uint16_t sent_flags = runstate->flags;
 
-		/* Optimistic update: apply values to sc_options before sending
-		 * so SENSOR reflects intended state immediately. Confirmed by next 0x42 read. */
-		if (sent_flags & htons(MIEL_HVAC_RUNSTATE_F_PURIFIER))
+		/* No optimistic apply here — Purifier/NightMode/EconoCool must
+		 * reflect the unit's own confirmed state, not what we just asked
+		 * for, since on some units the 0x42 read-back below never
+		 * arrives and an optimistic guess would then never get
+		 * corrected. Arm a pending round-trip check per option instead,
+		 * only when the request actually asks for a different value
+		 * than last confirmed — see sc_purifier_pending et al. */
+		if ((sent_flags & htons(MIEL_HVAC_RUNSTATE_F_PURIFIER))
+		    && runstate->purifier != sc->sc_options.data.options.purifier)
 		{
-			sc->sc_options.type = MIEL_HVAC_DATA_T_OPTIONS;
-			sc->sc_options.data.options.purifier = runstate->purifier;
+			sc->sc_purifier_want = runstate->purifier;
+			sc->sc_purifier_pending = true;
 		}
-		if (sent_flags & htons(MIEL_HVAC_RUNSTATE_F_NIGHTMODE))
+		if ((sent_flags & htons(MIEL_HVAC_RUNSTATE_F_NIGHTMODE))
+		    && runstate->nightmode != sc->sc_options.data.options.nightmode)
 		{
-			sc->sc_options.type = MIEL_HVAC_DATA_T_OPTIONS;
-			sc->sc_options.data.options.nightmode = runstate->nightmode;
+			sc->sc_nightmode_want = runstate->nightmode;
+			sc->sc_nightmode_pending = true;
 		}
-		if (sent_flags & htons(MIEL_HVAC_RUNSTATE_F_ECONOCOOL))
+		if ((sent_flags & htons(MIEL_HVAC_RUNSTATE_F_ECONOCOOL))
+		    && runstate->econocool != sc->sc_options.data.options.econocool)
 		{
-			sc->sc_options.type = MIEL_HVAC_DATA_T_OPTIONS;
-			sc->sc_options.data.options.econocool = runstate->econocool;
+			sc->sc_econocool_want = runstate->econocool;
+			sc->sc_econocool_pending = true;
 		}
 
 		miel_hvac_send_update_runstate(sc, runstate);
@@ -4849,21 +5897,342 @@ miel_hvac_tick(struct miel_hvac_softc *sc)
 
 	i = (sc->sc_tick++ % nitems(updates));
 
-	/* 0x42 uses short request form (len=1). Units without cap_run_state
-	 * never respond to 0x42, so skip polling to avoid timeouts. */
+	/* 0x42 uses short request form (len=1). cap_run_state is not a
+	 * reliable predictor of 0x42 support (undocumented per mUART,
+	 * observed both true and false) so it is always polled here. */
 	if (updates[i] == MIEL_HVAC_REQUEST_OPTIONS)
-	{
-		if (sc->sc_caps.sc_caps_valid && !sc->sc_caps.cap_run_state)
-		{
-			/* skip this slot silently — advance tick counter only */
-		}
-		else
-		{
-			miel_hvac_request_short(sc, updates[i]);
-		}
-	}
+		miel_hvac_request_short(sc, updates[i]);
 	else
 		miel_hvac_request(sc, updates[i]);
+}
+
+/*********************************************************************************************\
+ * Home Assistant MQTT Discovery
+ *
+ * Publishes a single retained "climate" config exposing everything: mode,
+ * current/target temperature, fan, action, vertical swing, horizontal
+ * swing/widevane and air direction (as a preset). Uses HA's full,
+ * non-abbreviated config keys throughout (the same schema as the YAML
+ * "climate:" platform config) rather than the short "avty_t"-style
+ * abbreviations, since not all of the keys used here (notably
+ * swing_horizontal_mode_*, a newer addition) have a documented short form.
+ *
+ * Fan speed is capability-driven: Auto follows cap_fan_auto, Quiet is only
+ * offered once the C9 Base Capabilities response confirms 5 fan speeds
+ * (fan_count == 5, same threshold SetFanSpeed itself enforces), and
+ * numbered speeds are capped to the reported fan count. AirDirection
+ * presets are exposed only after a vertical vane and i-See support are
+ * known.
+ * Swing controls and state/command values use capitalized/spaced HA labels
+ * mapped to the lower_snake_case values used by MiELHVAC commands/SENSOR JSON.
+ *
+ * This payload does not fit under Tasmota's default MQTT_MAX_PACKET_SIZE
+ * (1200 bytes), my_user_config.h raises it to 4096 whenever USE_MIEL_HVAC
+ * is defined, so other drivers/builds keep the smaller default. A
+ * driver alone cannot do this itself -- by the time this file is reached,
+ * all .ino files are concatenated (alphabetically, per subdirectory) into
+ * one translation unit, and xdrv_02_9_mqtt.ino has already read the macro
+ * to size the MQTT client's buffer.
+ *
+ * Republished whenever MQTT (re)connects, and again once C9 capabilities
+ * arrive or i-See is first observed, so fan/preset modes catch up to the
+ * unit's actual capabilities without a reconnect. SetOption19 enables (0,
+ * default) or disables (1) it, same as the rest of Tasmota's HA discovery.
+ *
+ * "I-See" (widevane 0x80) is a read-back of the unit's i-See auto-tracking
+ * sub-mode -- it is engaged via AirDirection (the preset), not by sending
+ * SwingH="I-See" directly, and only exists on units with an i-See sensor.
+ * So it's listed as a swing_horizontal_modes option (and mapped in its
+ * templates) only while the unit reports i-See control as active.
+\*********************************************************************************************/
+/* Ordered left-to-right by physical vane position, then the non-positional
+ * extras, matching miel_hvac_widevane_map. */
+static const char miel_hvac_swingh_modes_isee[] PROGMEM =
+	"[\"Left\",\"Left Middle\",\"Left Center\",\"Center\",\"Right Center\",\"Right Middle\",\"Right\",\"Split\",\"Swing\",\"I-See\"]";
+static const char miel_hvac_swingh_modes_noisee[] PROGMEM =
+	"[\"Left\",\"Left Middle\",\"Left Center\",\"Center\",\"Right Center\",\"Right Middle\",\"Right\",\"Split\",\"Swing\"]";
+
+static const char miel_hvac_swingh_state_tpl_isee[] PROGMEM =
+	"{{ {'left':'Left','left_middle':'Left Middle','left_center':'Left Center','center':'Center','right_center':'Right Center','right_middle':'Right Middle','right':'Right','split':'Split','swing':'Swing','isee':'I-See'}.get(value_json.MiElHVAC.SwingH, 'Center') }}";
+/* "None" clears the selection in Home Assistant, I-See is not listed here */
+static const char miel_hvac_swingh_state_tpl_noisee[] PROGMEM =
+	"{{ {'left':'Left','left_middle':'Left Middle','left_center':'Left Center','center':'Center','right_center':'Right Center','right_middle':'Right Middle','right':'Right','split':'Split','swing':'Swing','isee':'None'}.get(value_json.MiElHVAC.SwingH, 'Center') }}";
+
+static const char miel_hvac_swingh_cmd_tpl_isee[] PROGMEM =
+	"{{ {'Left':'left','Left Middle':'left_middle','Left Center':'left_center','Center':'center','Right Center':'right_center','Right Middle':'right_middle','Right':'right','Split':'split','Swing':'swing','I-See':'isee'}[value] }}";
+static const char miel_hvac_swingh_cmd_tpl_noisee[] PROGMEM =
+	"{{ {'Left':'left','Left Middle':'left_middle','Left Center':'left_center','Center':'center','Right Center':'right_center','Right Middle':'right_middle','Right':'right','Split':'split','Swing':'swing'}[value] }}";
+
+/*
+ * Purifier / NightMode / EconoCool as separate Home Assistant MQTT switch
+ * entities -- climate has no slot for arbitrary on/off toggles. Each is
+ * only published once its own round-trip-confirmed flag is set, same as
+ * the SENSOR JSON (miel_hvac_append_settings_json()) and the web panel,
+ * both of which gate on these per-feature flags rather than the
+ * unreliable cap_run_state bit. Called only when discovery is enabled,
+ * the SetOption19-disabled path clears all three unconditionally instead.
+ */
+static void
+miel_hvac_hass_discovery_switch(const char *dev_id, const char *base_topic,
+	const char *esc_devname, const char *object_suffix, const char *name,
+	const char *json_key, const char *cmnd_name, bool confirmed)
+{
+	char object_id[24];
+	char stopic[TOPSZ];
+	char cmnd_topic[TOPSZ];
+
+	snprintf_P(object_id, sizeof(object_id), PSTR("%s_%s"), dev_id, object_suffix);
+	snprintf_P(stopic, sizeof(stopic), PSTR("homeassistant/switch/%s/config"), object_id);
+
+	if (!confirmed)
+	{
+		/* Not (yet) confirmed on this unit: clear any previously retained
+		 * config -- it may have been published before a firmware update
+		 * added the confirmed-flag gating, or the unit may just not have
+		 * answered a Set Run State round trip for this feature yet. */
+		ResponseClear();
+		MqttPublish(stopic, true);
+		return;
+	}
+
+	GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, cmnd_name);
+	Response_P(PSTR(
+		"{\"~\":\"%s\","
+		"\"name\":\"%s\","
+		"\"unique_id\":\"%s\","
+		"\"availability_topic\":\"~LWT\","
+		"\"payload_available\":\"" MQTT_LWT_ONLINE "\","
+		"\"payload_not_available\":\"" MQTT_LWT_OFFLINE "\","
+		"\"state_topic\":\"~SENSOR\","
+		"\"value_template\":\"{{value_json.MiElHVAC.%s}}\","
+		"\"command_topic\":\"%s\","
+		"\"payload_on\":\"on\","
+		"\"payload_off\":\"off\","
+		"\"device\":{\"identifiers\":[\"%s\"],\"name\":\"%s\",\"model\":\"MiELHVAC\",\"sw_version\":\"%s\",\"manufacturer\":\"Tasmota\"}}"),
+		base_topic, name, object_id, json_key, cmnd_topic,
+		dev_id, esc_devname, TasmotaGlobal.version);
+
+	MqttPublish(stopic, true);
+}
+
+static void
+miel_hvac_hass_discovery(struct miel_hvac_softc *sc)
+{
+	char dev_id[9];
+	char object_id[16];
+	char stopic[TOPSZ];
+	char base_topic[TOPSZ];
+	char cmnd_topic[TOPSZ];
+	bool caps_valid = sc->sc_caps.sc_caps_valid;
+	bool widevane_capable = sc->sc_has_widevane;
+	bool isee_capable = caps_valid && sc->sc_caps.cap_vane_v
+	    && widevane_capable && sc->sc_has_isee;
+	bool swingh_isee = isee_capable && sc->sc_isee_control;
+	PGM_P swingh_modes = swingh_isee ? miel_hvac_swingh_modes_isee : miel_hvac_swingh_modes_noisee;
+	PGM_P swingh_state_tpl = swingh_isee ? miel_hvac_swingh_state_tpl_isee : miel_hvac_swingh_state_tpl_noisee;
+	PGM_P swingh_cmd_tpl = swingh_isee ? miel_hvac_swingh_cmd_tpl_isee : miel_hvac_swingh_cmd_tpl_noisee;
+	uint8_t fan_count = miel_hvac_get_fan_count(sc);
+	bool fan_count_known = caps_valid && (fan_count > 0);
+	bool fan_auto_capable = !caps_valid || sc->sc_caps.cap_fan_auto;
+	bool fan_quiet_capable = fan_count_known && (fan_count >= 5);
+	uint8_t max_numbered_fan = fan_count_known ? ((fan_count > 4) ? 4 : fan_count) : 4;
+
+	/* Build the Home Assistant fan mode list from the capabilities reported
+	 * by the indoor unit. Auto is included only when cap_fan_auto is set;
+	 * numbered speeds are capped to the C9-reported fan count. Quiet is
+	 * only offered once the unit is confirmed to have 5 fan speeds
+	 * (fan_count == 5), the same threshold the SetFanSpeed command itself
+	 * already enforces -- on units that report fewer, Quiet either doesn't
+	 * exist or can't be told apart from fan speed 1. Until fan
+	 * capabilities are known, conservatively expose Auto + 1..4. */
+	String fan_modes = "[";
+	bool fan_first = true;
+	if (fan_auto_capable)
+	{
+		fan_modes += "\"Auto\"";
+		fan_first = false;
+	}
+	if (fan_quiet_capable)
+	{
+		if (!fan_first) fan_modes += ',';
+		fan_modes += "\"Quiet\"";
+		fan_first = false;
+	}
+	for (uint8_t i = 1; i <= max_numbered_fan; i++)
+	{
+		if (!fan_first) fan_modes += ',';
+		fan_modes += "\"";
+		fan_modes += (char)('0' + i);
+		fan_modes += "\"";
+		fan_first = false;
+	}
+	fan_modes += ']';
+
+	/* Device (not entity) name -- Tasmota's "Device Name" setting, so the
+	 * device page in HA shows it instead of falling back to the topic/IP. */
+	String esc_devname = EscapeJSONString(SettingsText(SET_DEVICENAME));
+
+	snprintf_P(dev_id, sizeof(dev_id), PSTR("%06X"), ESP_getChipId());
+	snprintf_P(object_id, sizeof(object_id), PSTR("%s_hvac"), dev_id);
+	snprintf_P(stopic, sizeof(stopic), PSTR("homeassistant/climate/%s/config"), object_id);
+
+	if (Settings->flag.hass_discovery)
+	{
+		/* SetOption19 1 - discovery disabled: clear any previously retained
+		 * config for the climate entity and every separate entity below. */
+		ResponseClear();
+		MqttPublish(stopic, true);
+
+		snprintf_P(object_id, sizeof(object_id), PSTR("%s_prohibit"), dev_id);
+		snprintf_P(stopic, sizeof(stopic), PSTR("homeassistant/select/%s/config"), object_id);
+		MqttPublish(stopic, true);
+
+		static const char *const swsuffix[] = { "purifier", "nightmode", "econocool" };
+		for (size_t i = 0; i < nitems(swsuffix); i++)
+		{
+			snprintf_P(object_id, sizeof(object_id), PSTR("%s_%s"), dev_id, swsuffix[i]);
+			snprintf_P(stopic, sizeof(stopic), PSTR("homeassistant/switch/%s/config"), object_id);
+			MqttPublish(stopic, true);
+		}
+		return;
+	}
+
+	/* "~" - shared topic prefix, expanded by HA wherever "~" appears in a
+	 * topic string. Both tele/<topic>/SENSOR and tele/<topic>/LWT share it. */
+	GetTopic_P(base_topic, TELE, TasmotaGlobal.mqtt_topic, PSTR(""));
+
+	GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR(D_CMND_MIEL_HVAC_SETTEMP));
+	Response_P(PSTR(
+		"{\"~\":\"%s\","
+		"\"name\":null,"
+		"\"unique_id\":\"%s\","
+		"\"availability_topic\":\"~LWT\","
+		"\"payload_available\":\"" MQTT_LWT_ONLINE "\","
+		"\"payload_not_available\":\"" MQTT_LWT_OFFLINE "\","
+		"\"current_temperature_topic\":\"~SENSOR\","
+		"\"current_temperature_template\":\"{{value_json.MiElHVAC.RoomTemperature}}\","
+		"\"temperature_state_topic\":\"~SENSOR\","
+		"\"temperature_state_template\":\"{{value_json.MiElHVAC.SetTemperature}}\","
+		"\"temperature_command_topic\":\"%s\","
+		"\"temperature_unit\":\"%c\","
+		"\"precision\":0.5,\"temp_step\":0.5,"
+		"\"min_temp\":%d,\"max_temp\":%d,"
+		"\"modes\":[\"off\",\"heat\",\"dry\",\"cool\",\"fan_only\",\"auto\"],"
+		"\"mode_state_topic\":\"~SENSOR\","
+		"\"mode_state_template\":\"{{value_json.MiElHVAC.HAMode}}\","
+		"\"mode_command_topic\":\""),
+		base_topic, object_id, cmnd_topic, TempUnit(),
+		MIEL_HVAC_SETTINGS_TEMP_MIN, MIEL_HVAC_SETTINGS_TEMP_MAX);
+
+	GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR(D_CMND_MIEL_HVAC_SETHAMODE));
+	const char *fan_auto_state = fan_auto_capable ? "Auto" : "1";
+	const char *fan_quiet_state = fan_quiet_capable ? "Quiet" : "1";
+	ResponseAppend_P(PSTR("%s\","
+		"\"action_topic\":\"~SENSOR\","
+		"\"action_template\":\"{{value_json.MiElHVAC.HAAction}}\","
+		"\"fan_modes\":%s,"
+		"\"fan_mode_state_topic\":\"~SENSOR\","
+		"\"fan_mode_state_template\":\"{{ {'auto':'%s','quiet':'%s','1':'1','2':'2','3':'3','4':'4'}.get(value_json.MiElHVAC.FanSpeed, '%s') }}\","
+		"\"fan_mode_command_topic\":\""), cmnd_topic, fan_modes.c_str(),
+		fan_auto_state, fan_quiet_state, fan_auto_state);
+
+	GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR(D_CMND_MIEL_HVAC_SETFANSPEED));
+	const char *fan_quiet_cmd_entry = fan_quiet_capable ? "'Quiet':'quiet'," : "";
+	ResponseAppend_P(PSTR("%s\","
+		"\"fan_mode_command_template\":\"{{ {'Auto':'auto',%s'1':'1','2':'2','3':'3','4':'4'}[value] }}\","
+		"\"swing_modes\":[\"Auto\",\"Up\",\"Up Middle\",\"Center\",\"Down Middle\",\"Down\",\"Swing\"],"
+		"\"swing_mode_state_topic\":\"~SENSOR\","
+		"\"swing_mode_state_template\":\"{{ {'auto':'Auto','up':'Up','up_middle':'Up Middle','center':'Center','down_middle':'Down Middle','down':'Down','swing':'Swing'}.get(value_json.MiElHVAC.SwingV, 'Auto') }}\","
+		"\"swing_mode_command_topic\":\""), cmnd_topic, fan_quiet_cmd_entry);
+
+	GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR(D_CMND_MIEL_HVAC_SETSWINGV));
+	ResponseAppend_P(PSTR("%s\","
+		"\"swing_mode_command_template\":\"{{ {'Auto':'auto','Up':'up','Up Middle':'up_middle','Center':'center','Down Middle':'down_middle','Down':'down','Swing':'swing'}[value] }}\""),
+		cmnd_topic);
+
+	/* Horizontal swing is advertised by default.  Because C9 has no reliable
+	 * horizontal-vane capability bit, it is removed only after a real requested
+	 * position change is positively rejected by genuine CN105 read-back. */
+	if (widevane_capable)
+	{
+		ResponseAppend_P(PSTR(","
+			"\"swing_horizontal_modes\":%s,"
+			"\"swing_horizontal_mode_state_topic\":\"~SENSOR\","
+			"\"swing_horizontal_mode_state_template\":\"%s\","
+			"\"swing_horizontal_mode_command_topic\":\""),
+			swingh_modes, swingh_state_tpl);
+
+		GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR(D_CMND_MIEL_HVAC_SETSWINGH));
+		ResponseAppend_P(PSTR("%s\","
+			"\"swing_horizontal_mode_command_template\":\"%s\""),
+			cmnd_topic, swingh_cmd_tpl);
+	}
+
+	/* AirDirection is meaningful only on units with a vertical vane and an
+	 * observed i-See sensor.  Omit the entire preset-mode capability from
+	 * MQTT discovery on units that do not support it. */
+	if (isee_capable && sc->sc_isee_control)
+	{
+		ResponseAppend_P(PSTR(","
+			"\"preset_modes\":[\"Even\",\"Direct\",\"Indirect\",\"Off\"],"
+			"\"preset_mode_state_topic\":\"~SENSOR\","
+			"\"preset_mode_value_template\":\"{{ {'even':'Even','direct':'Direct','indirect':'Indirect','off':'Off'}.get(value_json.MiElHVAC.AirDirection, 'Off') }}\","
+			"\"preset_mode_command_topic\":\""));
+
+		GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR(D_CMND_MIEL_HVAC_SETAIRDIRECTION));
+		ResponseAppend_P(PSTR("%s\","
+			"\"preset_mode_command_template\":\"{{ {'Even':'even','Direct':'direct','Indirect':'indirect','Off':'off'}[value] }}\""),
+			cmnd_topic);
+	}
+
+	ResponseAppend_P(PSTR(","
+		"\"device\":{\"identifiers\":[\"%s\"],\"name\":\"%s\",\"model\":\"MiELHVAC\",\"sw_version\":\"%s\",\"manufacturer\":\"Tasmota\"}}"),
+		dev_id, esc_devname.c_str(), TasmotaGlobal.version);
+
+	MqttPublish(stopic, true);
+
+	/* Prohibit / remote-control lock as a separate Home Assistant MQTT
+	 * select entity -- climate has no native lockout concept. Options and
+	 * labels mirror the web panel's Prohibit dropdown; the same device
+	 * identifier as the climate entity keeps both on one HA device page.
+	 *
+	 * entity_category "config" is deliberate: it is a device-lockout
+	 * setting, not a primary control, so HA is correct to keep it off the
+	 * Area dashboard's auto-generated card even once an Area is assigned --
+	 * that is standard behavior for config/diagnostic entities, not a bug.
+	 * It stays reachable from the device page and from Settings > Areas.
+	 * Drop this line if a visible Area-card entity is wanted instead. */
+	snprintf_P(object_id, sizeof(object_id), PSTR("%s_prohibit"), dev_id);
+	snprintf_P(stopic, sizeof(stopic), PSTR("homeassistant/select/%s/config"), object_id);
+	GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR(D_CMND_MIEL_HVAC_SETPROHIBIT));
+
+	Response_P(PSTR(
+		"{\"~\":\"%s\","
+		"\"name\":\"Prohibit\","
+		"\"unique_id\":\"%s\","
+		"\"entity_category\":\"config\","
+		"\"availability_topic\":\"~LWT\","
+		"\"payload_available\":\"" MQTT_LWT_ONLINE "\","
+		"\"payload_not_available\":\"" MQTT_LWT_OFFLINE "\","
+		"\"options\":[\"Off\",\"Power\",\"Mode\",\"Mode Power\",\"Temp\",\"Temp Power\",\"Temp Mode\",\"All\"],"
+		"\"state_topic\":\"~SENSOR\","
+		"\"value_template\":\"{{ {'off':'Off','power':'Power','mode':'Mode','mode_power':'Mode Power','temp':'Temp','temp_power':'Temp Power','temp_mode':'Temp Mode','all':'All'}.get(value_json.MiElHVAC.Prohibit, 'Off') }}\","
+		"\"command_topic\":\"%s\","
+		"\"command_template\":\"{{ {'Off':'off','Power':'power','Mode':'mode','Mode Power':'mode_power','Temp':'temp','Temp Power':'temp_power','Temp Mode':'temp_mode','All':'all'}[value] }}\","
+		"\"device\":{\"identifiers\":[\"%s\"],\"name\":\"%s\",\"model\":\"MiELHVAC\",\"sw_version\":\"%s\",\"manufacturer\":\"Tasmota\"}}"),
+		base_topic, object_id, cmnd_topic, dev_id, esc_devname.c_str(), TasmotaGlobal.version);
+
+	MqttPublish(stopic, true);
+
+	miel_hvac_hass_discovery_switch(dev_id, base_topic, esc_devname.c_str(),
+		PSTR("purifier"), PSTR("Purifier"), PSTR("Purifier"),
+		PSTR(D_CMND_MIEL_HVAC_SETPURIFY), sc->sc_purifier_confirmed);
+	miel_hvac_hass_discovery_switch(dev_id, base_topic, esc_devname.c_str(),
+		PSTR("nightmode"), PSTR("Night Mode"), PSTR("NightMode"),
+		PSTR(D_CMND_MIEL_HVAC_SETNIGHTMODE), sc->sc_nightmode_confirmed);
+	miel_hvac_hass_discovery_switch(dev_id, base_topic, esc_devname.c_str(),
+		PSTR("econocool"), PSTR("EconoCool"), PSTR("EconoCool"),
+		PSTR(D_CMND_MIEL_HVAC_SETECONOCOOL), sc->sc_econocool_confirmed);
 }
 
 /*********************************************************************************************\
@@ -4892,6 +6261,7 @@ static const char miel_hvac_cmnd_names[] PROGMEM =
 #endif
 #ifdef MIEL_HVAC_DEBUG
 	"|HVACRequest"
+	"|HVACProbeRunState"
 #endif
 	;
 
@@ -4918,6 +6288,7 @@ static void (*const miel_hvac_cmnds[])(void) PROGMEM = {
 #endif
 #ifdef MIEL_HVAC_DEBUG
 	&miel_hvac_cmnd_request,
+	&miel_hvac_cmnd_proberunstate,
 #endif
 };
 
@@ -4995,6 +6366,9 @@ bool Xdrv44(uint32_t function)
 	case FUNC_AFTER_TELEPERIOD:
 		if (sc->sc_settings_set)
 			miel_hvac_publish_settings(sc);
+		break;
+	case FUNC_MQTT_SUBSCRIBE:
+		miel_hvac_hass_discovery(sc);
 		break;
 	case FUNC_COMMAND:
 		return DecodeCommand(miel_hvac_cmnd_names, miel_hvac_cmnds);

@@ -29,7 +29,6 @@ TSettings stored{};
 
 void AddLog(int level, const char*, ...) { if (level == LOG_LEVEL_ERROR) { ++errors; } }
 void XsnsXdrvCall(int) {}
-void UpdateBackwardCompatibility() {}
 uint32_t UtcTime() { return START_VALID_TIME + 1; }
 void RtcSettingsSave() {}
 void RtcSettingsLoad(int) {}

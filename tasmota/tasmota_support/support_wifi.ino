@@ -26,6 +26,10 @@
 //#define WIFI_RF_MODE_RF_CAL                // Set RF_MODE to RF_CAL for restart and deepsleep during user_rf_pre_init
 //#define WIFI_RF_PRE_INIT                   // Set RF_MODE to RF_CAL for restart, deepsleep and power on during user_rf_pre_init
 
+#ifdef ESP32
+#include <atomic>
+#endif
+
 #ifndef WIFI_RSSI_THRESHOLD
 #define WIFI_RSSI_THRESHOLD     10         // Difference in dB between current network and scanned network
 #endif
@@ -35,6 +39,9 @@
 #endif
 #ifndef WIFI_RETRY_SECONDS
 #define WIFI_RETRY_SECONDS      20         // Number of seconds connection to wifi network will retry
+#endif
+#ifndef WIFI_MAX_RETRY_RESTART
+#define WIFI_MAX_RETRY_RESTART  100        // Restart after this many failed wifi connect timeouts (1..255), 0 = never restart
 #endif
 
 const uint8_t WIFI_CONFIG_SEC = 180;       // seconds before restart
@@ -380,7 +387,7 @@ void WifiBegin(uint8_t flag, uint8_t channel) {
 #endif
 
 #ifdef USE_WIFI_RANGE_EXTENDER
-  if (WiFi.getMode() != WIFI_AP_STA || !RgxApUp()) {  // Preserve range extender connections (#17103)
+  if ((WiFi.getMode() != WIFI_AP_STA && WiFi.getMode() != WIFI_AP) || !RgxApUp()) {  // Preserve range extender connections (#17103), also its AP alone (Ethernet uplink)
 #endif  // USE_WIFI_RANGE_EXTENDER
 
   WifiMDNSBeforeDisconnect();
@@ -460,9 +467,9 @@ void WifiBegin(uint8_t flag, uint8_t channel) {
   }
 
 #ifndef FIRMWARE_SAFEBOOT
-#ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+#if defined(CONFIG_ESP_WIFI_REMOTE_ENABLED) && !defined(SOC_WIFI_SUPPORTED)
   HostedMCUStatus();
-#endif  // CONFIG_ESP_WIFI_REMOTE_ENABLED
+#endif  // CONFIG_ESP_WIFI_REMOTE_ENABLED && !SOC_WIFI_SUPPORTED
 #endif  // FIRMWARE_SAFEBOOT
 }
 
@@ -1218,7 +1225,6 @@ void WifiCheckIp(void) {
       case WL_CONNECTED:
         AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_WIFI D_CONNECT_FAILED_NO_IP_ADDRESS));
         Wifi.status = 0;
-        Wifi.retry = Wifi.retry_init;
         break;
       case WL_NO_SSID_AVAIL:
         AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_WIFI D_CONNECT_FAILED_AP_NOT_REACHED));
@@ -1249,7 +1255,7 @@ void WifiCheckIp(void) {
           AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_WIFI D_CONNECT_FAILED_AP_TIMEOUT));
           Settings->wifi_channel = 0;  // Disable stored AP
           Wifi.max_retry++;
-          if (100 == Wifi.max_retry) {  // Restart after 100 * (WIFI_RETRY_OFFSET_SEC + MAC) / 2 seconds
+          if (WIFI_MAX_RETRY_RESTART && (WIFI_MAX_RETRY_RESTART == Wifi.max_retry)) {  // Restart after WIFI_MAX_RETRY_RESTART * (WIFI_RETRY_OFFSET_SEC + MAC) / 2 seconds
             TasmotaGlobal.restart_flag = 2;
           }
         } else {
@@ -1518,6 +1524,7 @@ RF_PRE_INIT()
  * other parts of the code.
  */
 void WifiEnable(void) {
+  Wifi.retry = Wifi.retry_init;
   Wifi.counter = 1;
 }
 
@@ -1558,17 +1565,18 @@ void WifiConnect(void)
   if (!wifi_event_registered) {
     WiFi.onEvent(WifiEvents);   // register event listener only once
     wifi_event_registered = true;
-#ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+#if defined(CONFIG_ESP_WIFI_REMOTE_ENABLED) && !defined(SOC_WIFI_SUPPORTED)
+#if __has_include("esp_hosted.h")
     // Hosted MCU SDIO pins must be set before WiFi is initialized
     char sdio_source[10] = "default";
-    uint32_t sdio_pins[7] = {   // From framework-arduinoespressif32 variants/esp32p4/pins_arduino.h
-      BOARD_SDIO_ESP_HOSTED_CLK,
-      BOARD_SDIO_ESP_HOSTED_CMD,
-      BOARD_SDIO_ESP_HOSTED_D0,
-      BOARD_SDIO_ESP_HOSTED_D1,
-      BOARD_SDIO_ESP_HOSTED_D2,
-      BOARD_SDIO_ESP_HOSTED_D3,
-      BOARD_SDIO_ESP_HOSTED_RESET };
+    uint32_t sdio_pins[7] = {   // From sdkconfig, used by framework if not set by template
+      CONFIG_ESP_SDIO_PIN_CLK,
+      CONFIG_ESP_SDIO_PIN_CMD,
+      CONFIG_ESP_SDIO_PIN_D0,
+      CONFIG_ESP_SDIO_PIN_D1,
+      CONFIG_ESP_SDIO_PIN_D2,
+      CONFIG_ESP_SDIO_PIN_D3,
+      CONFIG_ESP_SDIO_GPIO_RESET_SLAVE };
     if (WiFi.setPins(Pin(GPIO_HSDIO_CLK),
                      Pin(GPIO_HSDIO_CMD),
                      Pin(GPIO_HSDIO_D0),
@@ -1587,9 +1595,10 @@ void WifiConnect(void)
     }
     AddLog(LOG_LEVEL_DEBUG, PSTR("HST: Hosted MCU using %s GPIO%02d(CLK), GPIO%02d(CMD), GPIO%02d(D0), GPIO%02d(D1), GPIO%02d(D2), GPIO%02d(D3) and GPIO%02d(RST)"),
       sdio_source, sdio_pins[0], sdio_pins[1], sdio_pins[2], sdio_pins[3], sdio_pins[4], sdio_pins[5], sdio_pins[6]);
-#endif  // CONFIG_ESP_WIFI_REMOTE_ENABLED
+#endif  // __has_include("esp_hosted.h")
+#endif  // CONFIG_ESP_WIFI_REMOTE_ENABLED && !SOC_WIFI_SUPPORTED
   }
-#endif // ESP32
+#endif  // ESP32
   WifiSetState(0);
 //  WifiSetOutputPower();
 
@@ -1940,7 +1949,7 @@ bool WifiHostByName(const char* aHostname, IPAddress& aResult) {
 #endif // USE_IPV6
 
   uint32_t dns_start = millis();
-  bool success = WiFiHelper::hostByName(aHostname, aResult, Settings->dns_timeout);
+  bool success = (WiFiHelper::hostByName(aHostname, aResult, Settings->dns_timeout) == 1);  // https://github.com/letscontrolit/ESPEasy/commit/050017b2b00e1512e46ccc9bc3e2d0568a8c15d7
   uint32_t dns_end = millis();
   if (success) {
     // Host name resolved
@@ -1967,6 +1976,28 @@ bool WifiDnsPresent(const char* aHostname) {
   return WifiHostByName(aHostname, aResult);
 }
 
+uint64_t WifiGetNtp(void);
+
+#ifdef ESP32
+/*********************************************************************************************\
+ * Run the NTP request in a short-lived task so DNS lookups and the wait for a reply (up to
+ * a second per attempt) do not stall the main loop. The result is handed back to the main
+ * loop, which does all RTC updates.
+\*********************************************************************************************/
+
+struct {
+  std::atomic<bool> running{false};             // A request task is active
+  std::atomic<bool> done{false};                // The task has finished, result is valid
+  uint64_t nanos = 0;                           // Result, written before done is set
+} WifiNtpAsync;
+
+void WifiNtpTask(void *pvParameters) {
+  WifiNtpAsync.nanos = WifiGetNtp();
+  WifiNtpAsync.done.store(true, std::memory_order_release);
+  vTaskDelete(nullptr);
+}
+#endif  // ESP32
+
 /**
  * Periodically polls NTP servers to synchronize device time
  * 
@@ -1976,7 +2007,8 @@ bool WifiDnsPresent(const char* aHostname) {
  *    - Hourly sync attempts thereafter
  *    - Forced sync requests via TasmotaGlobal.ntp_force_sync
  * 
- * 2. Calls WifiGetNtp() to retrieve the current time from NTP servers
+ * 2. Calls WifiGetNtp() to retrieve the current time from NTP servers (on ESP32 from a
+ *    short-lived task, so the main loop is not blocked while waiting for a reply)
  * 
  * 3. Updates the RTC time if a valid time is received
  * 
@@ -1990,6 +2022,33 @@ bool WifiDnsPresent(const char* aHostname) {
 void WifiPollNtp() {
   static uint8_t ntp_sync_minute = 0;
   static uint32_t ntp_run_time = 0;
+  static uint32_t ntp_start_time = 0;
+
+  // Process the outcome of an NTP request, either direct or from the request task
+  auto ntp_result = [&](uint64_t ntp_nanos) {
+    uint32_t ntp_time = ntp_nanos / 1000000000;
+    ntp_run_time = (millis() - ntp_start_time) / 1000;
+//    AddLog(LOG_LEVEL_DEBUG, PSTR("NTP: Runtime %d"), ntp_run_time);
+    if (ntp_run_time < 5) { ntp_run_time = 0; }  // DNS timeout is around 10s
+
+    if (ntp_time > START_VALID_TIME) {
+      Rtc.utc_time = ntp_time;
+      Rtc.nanos = ntp_nanos % 1000000000;
+      ntp_sync_minute = 60;             // Sync so block further requests
+      RtcSync("NTP");
+    } else {
+      ntp_sync_minute++;                // Try again in next minute
+    }
+  };
+
+#ifdef ESP32
+  if (WifiNtpAsync.done.load(std::memory_order_acquire)) {
+    WifiNtpAsync.done.store(false, std::memory_order_relaxed);
+    WifiNtpAsync.running.store(false, std::memory_order_relaxed);
+    if (!Rtc.user_time_entry) { ntp_result(WifiNtpAsync.nanos); }
+  }
+  if (WifiNtpAsync.running.load(std::memory_order_relaxed)) { return; }  // Request in progress
+#endif  // ESP32
 
   if (TasmotaGlobal.global_state.network_down || Rtc.user_time_entry) { return; }
 
@@ -2007,21 +2066,16 @@ void WifiPollNtp() {
     TasmotaGlobal.ntp_force_sync = false;
 
     AddLog(LOG_LEVEL_DEBUG_MORE, PSTR("NTP: Sync time..."));
-    ntp_run_time = millis();
-    uint64_t ntp_nanos = WifiGetNtp();
-    uint32_t ntp_time = ntp_nanos / 1000000000;
-    ntp_run_time = (millis() - ntp_run_time) / 1000;
-//    AddLog(LOG_LEVEL_DEBUG, PSTR("NTP: Runtime %d"), ntp_run_time);
-    if (ntp_run_time < 5) { ntp_run_time = 0; }  // DNS timeout is around 10s
-
-    if (ntp_time > START_VALID_TIME) {
-      Rtc.utc_time = ntp_time;
-      Rtc.nanos = ntp_nanos % 1000000000;
-      ntp_sync_minute = 60;             // Sync so block further requests
-      RtcSync("NTP");
-    } else {
-      ntp_sync_minute++;                // Try again in next minute
+    ntp_start_time = millis();
+#ifdef ESP32
+    WifiNtpAsync.done.store(false, std::memory_order_relaxed);
+    WifiNtpAsync.running.store(true, std::memory_order_relaxed);
+    if (pdPASS == xTaskCreate(WifiNtpTask, "NTP", 6 * 1024, nullptr, tskIDLE_PRIORITY + 1, nullptr)) {
+      return;                           // Result is processed on a later call
     }
+    WifiNtpAsync.running.store(false, std::memory_order_relaxed);  // No task, fall back to a blocking request
+#endif  // ESP32
+    ntp_result(WifiGetNtp());
   }
 }
 
@@ -2161,7 +2215,13 @@ uint64_t WifiGetNtp(void) {
 // Respond to some Arduino/esp-idf events for better IPv6 support
 // --------------------------------------------------------------------------------
 #ifdef ESP32
+// IDF < 6: esp_interface_t / IDF >= 6: wifi_interface_t (esp_interface_t removed)
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR < 6
 extern esp_netif_t* get_esp_interface_netif(esp_interface_t interface);
+#else
+extern esp_netif_t* get_esp_interface_netif(wifi_interface_t interface);
+#endif
 
 // typedef void (*WiFiEventSysCb)(arduino_event_t *event);
 
@@ -2208,7 +2268,11 @@ void WifiEvents(arduino_event_t *event) {
       // workaround for the race condition in LWIP, see https://github.com/espressif/arduino-esp32/pull/9016#discussion_r1451774885
       {
         uint32_t i = 5;   // try 5 times only
+        #if ESP_IDF_VERSION_MAJOR < 6
         while (esp_netif_create_ip6_linklocal(get_esp_interface_netif(ESP_IF_WIFI_STA)) != ESP_OK) {
+        #else
+        while (esp_netif_create_ip6_linklocal(get_esp_interface_netif(WIFI_IF_STA)) != ESP_OK) {
+        #endif
           delay(1);
           if (i-- == 0) {
             break;

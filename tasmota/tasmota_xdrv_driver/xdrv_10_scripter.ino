@@ -3445,8 +3445,16 @@ chknext:
             lp = GetNumericArgument(lp, OPER_EQU, &pin, gv);
 #ifdef CONFIG_IDF_TARGET_ESP32S3
             if (pin < 1 || pin > 20) pin = 1;
-#elif defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6)
-            if (pin < 0 || pin > 5) pin = 0;
+#elif defined(CONFIG_IDF_TARGET_ESP32S31)
+            if (pin < 42 || pin > 57) pin = 42;
+#elif defined(CONFIG_IDF_TARGET_ESP32C61)
+            if (pin != 1 && pin != 3 && pin != 4 && pin != 5) pin = 1;
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+            if (pin < 0 || pin > 4) pin = 0;
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+            if (pin < 1 || pin > 7) pin = 1;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+            if (pin < 0 || pin > 6) pin = 0;
 #else
             if (pin < 32 || pin > 39) pin = 32;
 #endif
@@ -10180,6 +10188,9 @@ void script_upload_start(void) {
 
   //AddLog(LOG_LEVEL_INFO, PSTR("HTP: file upload execute"));
 
+  if (!WebAuthenticate()) { return; }  // GHSA-8j9h-69fw-jf9h
+  if (!HttpCheckPriviledgedAccess(false)) { return; }
+
   HTTPUpload& upload = Webserver->upload();
   if (upload.status == UPLOAD_FILE_START) {
     //AddLog(LOG_LEVEL_INFO, PSTR("HTP: upload start"));
@@ -10289,8 +10300,7 @@ uint8_t DownloadFile(char *file) {
     uint8_t cnt = 0;
     while (download_file.available()) {
       bread = download_file.read(buff, sizeof(buff));
-      uint16_t bw = download_Client.write((const char*)buff, bread);
-      if (!bw) break;
+      if (!WSClientWrite(download_Client, buff, bread)) break;
       cnt++;
       if (cnt>7) {
         cnt = 0;

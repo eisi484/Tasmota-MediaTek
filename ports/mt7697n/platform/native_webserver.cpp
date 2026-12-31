@@ -373,3 +373,8 @@ void TasmotaWebServer::sendContent(const char* data,size_t length) {
     client_.write(size,strlen(size));client_.write(data,length);client_.write("\r\n",2);
   } else client_.write(data,length);
 }
+void TasmotaWebServer::endChunked() {
+  if (!chunked_) return;
+  chunked_=false;
+  if (method_!=HTTP_HEAD) client_.write("0\r\n\r\n",5);
+}
