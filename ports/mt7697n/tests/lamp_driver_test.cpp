@@ -309,6 +309,22 @@ int main() {
     assert(YlxdKelvin(370)==2700 && YlxdKelvin(153)==6500 && YlxdKelvin(250)==4000);
     assert(YlxdMired(2000)==370 && YlxdMired(9000)==153 && YlxdMired(4000)==250);
     send(CmndLampNightLight,"OFF");
+    // Any case switches off; unknown text and numbers above 100 change nothing.
+    for (const char* off : {"Off","off","{\"state\": \"Off\"}","{\"brightness\":9,\"state\":\"off\"}"}) {
+      send(CmndLampNightLight,"On");assert(Settings->lamp_night && (Light.power&kWhite));
+      send(CmndLampNightLight,off);assert(!Settings->lamp_night && !(Light.power&kWhite));
+      send(CmndLampDayLight,"on");assert(!Settings->lamp_night && (Light.power&kWhite));
+      send(CmndLampDayLight,off);assert(!(Light.power&kWhite));
+    }
+    for (const char* bad : {"foo","TOGGLE","offline","one","150","-1","{\"state\":\"foo\"}","{\"state\"}"}) {
+      send(CmndLampNightLight,bad);send(CmndLampDayLight,bad);
+      assert(!Settings->lamp_night && !(Light.power&kWhite));
+      send(CmndLampDayLight,"35");send(CmndLampNightLight,bad);send(CmndLampDayLight,bad);
+      assert(!Settings->lamp_night && (Light.power&kWhite) && YlxdWhiteDimmer()==35);
+      send(CmndLampDayLight,"OFF");
+    }
+    send(CmndLampDayLight,"{\"brightness\":44,\"color_temp_kelvin\":2700}");  // no state: on
+    assert((Light.power&kWhite) && YlxdWhiteDimmer()==44 && light_state.ct==250);
     Light.power=kAllOn;loop();
     mqtt_connected=false;
   }

@@ -19,6 +19,7 @@ calibrated PWM targets and ordinary setting-transition algorithm.
   daylight is selected. It reports ON only for daylight with power, so the main
   and night lights are never on together. State is published retained to
   `stat/<topic>/DAYLIGHT`; discovery announces it as a CCT light (2700–6500 K).
+  Both accept ON and OFF in any case and ignore other text.
 - `LampPowerOnMode 0` (default, schema 4) starts the white group as daylight
   after a power cut, for example from a wall switch or relay; `1` keeps the
   group used last; `2` starts as the night LED.
@@ -150,7 +151,8 @@ failure stops all outputs and disables updates until reboot. Restart turns them
 off. Hardware readback does not measure emitted light.
 
 Schema/mode/day-dimmer/night-dimmer occupy settings offsets 0x404–0x407;
-settings length and subsequent fields are unchanged. First lighting-capable boot
+`LampPowerOnMode` (schema 4) and the minutes of `LampNightStart` and `LampNightEnd`
+(schema 5) use formerly reserved bytes. Settings length and other fields are unchanged. First lighting-capable boot
 starts off with PowerOnState 0. The reserved-SRAM restart classifier and remaining cold-boot validation gap
 are described in [POWER_AND_MQTT.md](POWER_AND_MQTT.md). SetOption37/68/92 cannot remap this board's fixed channel topology.
 

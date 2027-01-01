@@ -116,6 +116,25 @@ int YlxdJsonInt(const char* data, const char* key) {
   p = strchr(p, ':');
   return p ? atoi(p + 1) : -1;
 }
+// Requested state of a LampNightLight or LampDayLight payload: 1 on, 0 off, -1 invalid.
+// A plain number is a brightness. JSON without a state means on.
+int YlxdRequestedState(const char* data) {
+  if (data[0] >= '0' && data[0] <= '9') {
+    const int brightness = atoi(data);
+    return brightness > 100 ? -1 : brightness > 0;
+  }
+  if (data[0] == '{') {
+    data = strstr(data, "\"state\"");
+    if (!data) return 1;
+    data = strchr(data + 7, ':');
+    if (!data) return -1;
+    data += 1 + strspn(data + 1, " \"");
+  }
+  const size_t size = strcspn(data, "\" ,}");
+  if (size == 2 && !strncasecmp(data, "on", 2)) return 1;
+  if (size == 3 && !strncasecmp(data, "off", 3)) return 0;
+  return -1;
+}
 
 // Night LED as its own light (Home Assistant JSON schema): on = night selected and the
 // white group powered. State goes retained to stat/<topic>/NIGHTLIGHT on every change.
@@ -147,18 +166,9 @@ void YlxdNightLightPublish(void) {
 void CmndLampNightLight(void) {
   if (XdrvMailbox.data_len) {
     const char* data = XdrvMailbox.data;
-    int brightness = -1;
-    bool on = true;
-    if (const char* b = strstr(data, "brightness")) {
-      b = strchr(b, ':');
-      if (b) brightness = atoi(b + 1);
-    } else if (data[0] >= '0' && data[0] <= '9') {
-      brightness = atoi(data);
-      on = brightness > 0;
-      if (!on) brightness = -1;
-    }
-    if (strstr(data, "OFF") || strstr(data, "off")) on = false;
-    if (on) {
+    const int on = YlxdRequestedState(data);
+    const int brightness = data[0] == '{' ? YlxdJsonInt(data, "\"brightness\"") : atoi(data);
+    if (on > 0) {
       YlxdSelectNight(1);
       if (brightness >= 1 && brightness <= 100) {
         light_controller.changeDimmer(brightness, kYlxdWhiteDimmer);
@@ -166,7 +176,7 @@ void CmndLampNightLight(void) {
         Light.update = true;
       }
       if (!YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_ON, SRC_LIGHT);
-    } else if (Settings->lamp_night) {
+    } else if (!on && Settings->lamp_night) {
       if (YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
       // Not a choice for the next switch-on: the schedule still decides then.
       YlxdPending = YlxdExplicit = false;
@@ -211,16 +221,10 @@ void YlxdDayLightPublish(void) {
 void CmndLampDayLight(void) {
   if (XdrvMailbox.data_len) {
     const char* data = XdrvMailbox.data;
-    int brightness = YlxdJsonInt(data, "brightness");
-    const int kelvin = YlxdJsonInt(data, "color_temp");
-    bool on = true;
-    if (brightness < 0 && data[0] >= '0' && data[0] <= '9') {
-      brightness = atoi(data);
-      on = brightness > 0;
-      if (!on) brightness = -1;
-    }
-    if (strstr(data, "OFF") || strstr(data, "off")) on = false;
-    if (on) {
+    const int on = YlxdRequestedState(data);
+    const int brightness = data[0] == '{' ? YlxdJsonInt(data, "\"brightness\"") : atoi(data);
+    const int kelvin = YlxdJsonInt(data, "\"color_temp\"");
+    if (on > 0) {
       YlxdSelectNight(0);
       if (brightness >= 1 && brightness <= 100) {
         light_controller.changeDimmer(brightness, kYlxdWhiteDimmer);
@@ -229,7 +233,7 @@ void CmndLampDayLight(void) {
       if (kelvin > 0) LightSetColorTemp(YlxdMired(kelvin));
       Light.update = true;
       if (!YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_ON, SRC_LIGHT);
-    } else if (!Settings->lamp_night && YlxdWhitePower()) {
+    } else if (!on && !Settings->lamp_night && YlxdWhitePower()) {
       ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
     }
   }
