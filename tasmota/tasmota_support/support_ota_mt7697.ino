@@ -13,6 +13,10 @@ mt7697::OtaDownload& NativeOtaDownload() {
 }
 bool native_ota_report_pending = false;
 
+bool NativeOtaBusy() {
+  return NativeOtaDownload().busy();
+}
+
 void NativeOtaCommand() {
   if (NativeOtaDownload().busy() || NativeOtaDownload().state() == mt7697::OtaDownloadState::Ready ||
       TasmotaGlobal.restart_flag) {

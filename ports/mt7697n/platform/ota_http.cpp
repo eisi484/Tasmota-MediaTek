@@ -126,43 +126,47 @@ void OtaDownload::poll(uint32_t now, bool online) {
     state_ = OtaDownloadState::Headers;
   }
   uint8_t block[1024];
-  const int count = io_.receive(block, sizeof(block));
-  if (count < 0) { fail("Connection ended before complete package"); return; }
-  if (!count) return;
-  progress_ = now;
-  size_t pos = 0;
-  while (pos < size_t(count) && state_ == OtaDownloadState::Headers) {
-    const char c = block[pos++];
-    if (++header_bytes_ > 4096 || line_size_ >= sizeof(line_) - 1 || !c) {
-      fail("HTTP headers too long or invalid"); return;
+  // Drain up to 16 KB per poll so HTTP OTA is not throttled to 1 KB per Tasmota loop.
+  for (unsigned burst = 0; burst < 16 && busy(); ++burst) {
+    const int count = io_.receive(block, sizeof(block));
+    if (count < 0) { fail("Connection ended before complete package"); return; }
+    if (!count) return;
+    progress_ = now;
+    size_t pos = 0;
+    while (pos < size_t(count) && state_ == OtaDownloadState::Headers) {
+      const char c = block[pos++];
+      if (++header_bytes_ > 4096 || line_size_ >= sizeof(line_) - 1 || !c) {
+        fail("HTTP headers too long or invalid"); return;
+      }
+      if (c == '\n') {
+        if (!line_size_ || line_[line_size_ - 1] != '\r') { fail("Invalid HTTP line"); return; }
+        line_[--line_size_] = 0;
+        if (!header_line()) { fail("Unsupported HTTP response"); return; }
+        line_size_ = 0;
+      } else {
+        if (line_size_ && line_[line_size_ - 1] == '\r') { fail("Invalid HTTP line"); return; }
+        line_[line_size_++] = c;
+      }
     }
-    if (c == '\n') {
-      if (!line_size_ || line_[line_size_ - 1] != '\r') { fail("Invalid HTTP line"); return; }
-      line_[--line_size_] = 0;
-      if (!header_line()) { fail("Unsupported HTTP response"); return; }
-      line_size_ = 0;
-    } else {
-      if (line_size_ && line_[line_size_ - 1] == '\r') { fail("Invalid HTTP line"); return; }
-      line_[line_size_++] = c;
+    if (state_ != OtaDownloadState::Body) continue;
+    if (size_t(count) - pos > length_ - received_) { fail("Excess response data"); return; }
+    while (pos < size_t(count) && received_ < kOtaHeader) header_[received_++] = block[pos++];
+    if (received_ == kOtaHeader && stage_.state() == OtaState::Failed) {
+      result_ = stage_.begin(header_, length_);
+      if (result_ != OtaResult::Ok) { fail("Package header/layout rejected"); return; }
     }
-  }
-  if (state_ != OtaDownloadState::Body) return;
-  if (size_t(count) - pos > length_ - received_) { fail("Excess response data"); return; }
-  while (pos < size_t(count) && received_ < kOtaHeader) header_[received_++] = block[pos++];
-  if (received_ == kOtaHeader && stage_.state() == OtaState::Failed) {
-    result_ = stage_.begin(header_, length_);
-    if (result_ != OtaResult::Ok) { fail("Package header/layout rejected"); return; }
-  }
-  if (pos < size_t(count)) {
-    result_ = stage_.append(block + pos, count - pos);
-    if (result_ != OtaResult::Ok) { fail("Staging write failed"); return; }
-    received_ += count - pos;
-  }
-  if (received_ == length_) {
-    io_.close();
-    result_ = stage_.finish();
-    if (result_ != OtaResult::Ok) { fail("Package verification failed"); return; }
-    state_ = OtaDownloadState::Ready;
+    if (pos < size_t(count)) {
+      result_ = stage_.append(block + pos, count - pos);
+      if (result_ != OtaResult::Ok) { fail("Staging write failed"); return; }
+      received_ += count - pos;
+    }
+    if (received_ == length_) {
+      io_.close();
+      result_ = stage_.finish();
+      if (result_ != OtaResult::Ok) { fail("Package verification failed"); return; }
+      state_ = OtaDownloadState::Ready;
+      return;
+    }
   }
 }
 }  // namespace mt7697

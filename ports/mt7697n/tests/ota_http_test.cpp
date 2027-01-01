@@ -86,5 +86,16 @@ int main(int argc, char** argv) {
     assert(dd.start("http://192.0.2.2/a",0)); run(dd);
     assert(dd.state()==OtaDownloadState::Failed && !ff.activations);
   }
+  // Burst drain: several KB per poll, but a bounded amount.
+  {
+    auto big=package;
+    MemoryFlash ff; OtaStager ss(ff); Transport tt; OtaDownload dd(tt,ss);
+    tt.response=response(big); tt.fragment=1024;
+    assert(dd.start("http://192.0.2.2/a",0));
+    const size_t expected=(tt.response.size()+1023)/1024;
+    unsigned polls=0;
+    for (; dd.busy() && polls<100; ++polls) dd.poll(polls,true);
+    assert(dd.state()==OtaDownloadState::Ready && polls>=expected/16 && polls<=expected/16+3);
+  }
   puts("OTA HTTP tests passed: fragmentation, framing, disconnect, retry, checksum, timeouts");
 }

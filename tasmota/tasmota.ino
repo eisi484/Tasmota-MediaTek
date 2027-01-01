@@ -934,16 +934,20 @@ void loop(void) {
   Scheduler();
 
   uint32_t my_activity = millis() - my_sleep;
+  uint32_t loop_sleep = TasmotaGlobal.sleep;
+#ifdef TASMOTA_PLATFORM_MT7697N
+  if (NativeOtaBusy() && loop_sleep > 5) { loop_sleep = 5; }  // Keep an update download going
+#endif
 
   if (TasmotaGlobal.skip_sleep) {
     TasmotaGlobal.skip_sleep--;                    // Temporarily skip sleep to handle imminent interrupts outside interrupt handler
   } else {
     if (Settings->flag3.sleep_normal) {            // SetOption60 - Enable normal sleep instead of dynamic sleep
       //  yield();                                 // yield == delay(0), delay contains yield, auto yield in loop
-      SleepDelay(TasmotaGlobal.sleep);             // https://github.com/esp8266/Arduino/issues/2021
+      SleepDelay(loop_sleep);                      // https://github.com/esp8266/Arduino/issues/2021
     } else {
-      if (my_activity < (uint32_t)TasmotaGlobal.sleep) {
-        SleepDelay((uint32_t)TasmotaGlobal.sleep - my_activity);  // Provide time for background tasks like wifi
+      if (my_activity < loop_sleep) {
+        SleepDelay(loop_sleep - my_activity);  // Provide time for background tasks like wifi
       } else {
         if (TasmotaGlobal.global_state.network_down) {
           SleepDelay(my_activity /2);              // If wifi down and my_activity > setoption36 then force loop delay to 1/2 of my_activity period
