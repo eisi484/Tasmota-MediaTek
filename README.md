@@ -27,17 +27,33 @@ Other lamps and other MediaTek boards are not supported.
 - **Home Assistant** discovery.
 - **Behaviour after a power cut**: start as main light, last used light, night light
   or by [time of day](ports/mt7697n/LAMP.md).
-- **Wi-Fi recovery** in steps, with a watchdog and a restart as the last resort.
+- **Wi-Fi recovery** in steps, with a watchdog and a restart as the last resort. The lamp
+  also notices a connection that still looks fine but no longer carries data.
+- **Stays reachable** under many short connections, which used to fill the network memory
+  of the SDK until the lamp stopped answering.
+- **Static IP address** that falls back to DHCP if its gateway does not answer.
 - Web interface, MQTT, NTP time and firmware updates over the local network.
 - BLE handheld remote: one remote paired by DOCaCola on the YLXD01YL, not tested on
   the Ceiling 3 and 4. Bluetooth stays off until a remote is paired.
 
 ## Getting started
 
-There are **no ready-made firmware files**; you build the firmware yourself.
+There are **no ready-made firmware files**. The firmware contains prebuilt MediaTek
+libraries, and the license of ten SDK-derived source files is not clarified, see
+[THIRD_PARTY.md](ports/mt7697n/THIRD_PARTY.md). You build it yourself instead, which takes
+one command on Linux.
 
-1. **Build the firmware** for your lamp on Linux x86_64 or Windows x64, see the
-   [build guide](ports/mt7697n/README.md).
+1. **Build the firmware** for your lamp. On Linux x86_64 with Git, g++ and Python 3.12 or
+   newer:
+
+   ```sh
+   git clone https://github.com/eisi484/Tasmota-MediaTek.git yeelight/Tasmota-MediaTek
+   cd yeelight/Tasmota-MediaTek
+   ports/mt7697n/build.sh ceiling3    # or ceiling4, ylxd01yl
+   ```
+
+   It downloads the SDK and compilers into the `yeelight` folder, builds the update package
+   and runs the tests. For Windows x64 see the [build guide](ports/mt7697n/README.md).
 2. **Install it for the first time.** All three lamps can be converted
    [over Wi-Fi](ports/mt7697n/INSTALLATION.md#conversion-over-wi-fi) without opening them,
    using the separate project
@@ -57,11 +73,11 @@ There are **no ready-made firmware files**; you build the firmware yourself.
 
 ### Updating a converted lamp
 
-Serve `tasmota-ota.bin` from a web server in your local network and enter in the
-Tasmota console:
+Serve the update package for **your lamp model** from a web server in your local network
+and enter in the Tasmota console:
 
 ```text
-OtaUrl http://192.0.2.10:8000/tasmota-ota.bin
+OtaUrl http://192.0.2.10:8000/tasmota-ota-ceiling3.bin
 Upgrade 1
 ```
 
@@ -110,6 +126,10 @@ for example `Referer: http://192.0.2.20/`. The slash after the address is requir
 `SetOption128 1` allows requests without it.
 
 ## Status and limits
+
+Every push runs the port's code with simulated hardware on GitHub. Every firmware build also
+runs parts of the finished ARM code in an emulator, including the SDK's network stack against
+a simulated router with wrong addresses and outages. This does not replace tests on a lamp.
 
 Tasmota 16.1.0 runs on one Ceiling 3 and one Ceiling 4. Checked on both: update from
 15.6.0.1 with all settings kept, main and night light, Ceiling 4 ambient light, web

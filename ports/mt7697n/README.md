@@ -7,7 +7,15 @@ See the [project overview](../../README.md) for tested features and limitations.
 
 ## Linux x86_64 application build
 
-Prerequisites: Python 3.12 or newer, Git and g++. From the repository root:
+Prerequisites: Python 3.12 or newer, Git and g++. One command does everything below and
+writes `ports/mt7697n/build/tasmota-ota-ceiling3.bin`:
+
+```sh
+ports/mt7697n/build.sh ceiling3
+```
+
+It accepts `--config-override`; the package is then called `tasmota-ota-ceiling3-private.bin`.
+The single steps, from the repository root:
 
 ```sh
 python3 -m venv .venv
@@ -73,13 +81,12 @@ Windows compilers. The GitHub workflow runs these host checks with read-only
 repository permissions and does not create releases or upload firmware.
 
 The full application build also executes linked SDK layout/ABI,
-diagnostics, OTA activation and retained-SRAM startup checks. After building:
+diagnostics, OTA activation, retained-SRAM startup, closed connection and static address
+checks. After building:
 
 ```sh
 .venv/Scripts/python.exe ports/mt7697n/tests/arm_runtime_test.py
 .venv/Scripts/python.exe ports/mt7697n/tests/package_elf_test.py
-.venv/Scripts/python.exe ports/mt7697n/tests/closed_connections_arm_test.py ports/mt7697n/build/tasmota-gcc13-sdk-runtime/tasmota.elf
-.venv/Scripts/python.exe ports/mt7697n/tests/static_ip_arm_test.py ports/mt7697n/build/tasmota-gcc13-sdk-runtime/tasmota.elf
 ```
 
 Unicorn checks ARM instructions with substituted peripheral boundaries. These
