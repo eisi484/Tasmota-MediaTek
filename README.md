@@ -161,6 +161,12 @@ separate [pull requests](https://github.com/DOCaCola/Tasmota-MediaTek/pulls?q=is
 the `mt7697n/*` branches belong to them. Please report problems with these lamps here and
 not to the Tasmota project.
 
+Some features come from
+[plantoschka's fork](https://github.com/plantoschka/Tasmota-MediaTek) and were adapted here:
+choosing main or night light by time or season, faster update downloads, and keeping
+Bluetooth off until a remote is paired. The ideas for the static IP address and the faster
+NTP retry also come from there.
+
 The port started from Tasmota commit `8a7e815f6de5ad3822e9f28dd06f72d442e90c6c`
 (15.6.0.1) and has since been merged with the release 16.1.0. Upstream history and
 attribution are retained. The [original Tasmota README](README.upstream.md) and the ESP
