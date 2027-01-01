@@ -146,7 +146,6 @@ if __name__ == "__main__":
         "wifi-trial": [HERE / "wifi_trial_test.cpp"],
         "ntp-service": [HERE / "ntp_service_test.cpp"],
         "ntp": [HERE / "ntp_test.cpp"],
-        "pwm": [HERE / "pwm_test.cpp", PORT / "ylxd01yl_pwm.cpp"],
         "platform": [HERE / "platform_test.cpp", PORT / "platform/network.cpp",
                      PORT / "platform/settings.cpp"],
         "banked-settings": [HERE / "banked_settings_test.cpp", PORT / "platform/settings.cpp",

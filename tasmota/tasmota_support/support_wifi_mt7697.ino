@@ -61,6 +61,7 @@ void WifiDisable(void) {
   NativeWifiOutage.connect_pending = false;
   NativeWifiOutage.ap_active = false;
   NativeWifiOutage.since = UpTime();
+  NativeWifiOutage.probed = 0;  // Counts from since
   WifiShutdown(false);
 }
 
@@ -196,7 +197,10 @@ void NativeWifiCheckOutage(bool online) {
 void WifiCheckIp(void) {
 #ifdef USE_WEBSERVER
   if (NativeWifiManagerActive()) {
-    if (!NativeWifiOutage.ap_active) { NativeWifiOutage.since = UpTime(); }
+    if (!NativeWifiOutage.ap_active) {
+      NativeWifiOutage.since = UpTime();
+      NativeWifiOutage.probed = 0;
+    }
     WifiSetState(WifiHasIP() ? 1 : 0);
     return;
   }

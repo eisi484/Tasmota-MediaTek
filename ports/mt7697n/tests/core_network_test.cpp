@@ -186,6 +186,11 @@ int main() {
   driver.connected=false;radio_answers=false;run(25);radio_answers=true;run(20);radio_answers=false;run(18);
   assert(!TasmotaGlobal.restart_flag && NativeWifiOutage.unanswered<2);
   radio_answers=true;driver.connected=true;run(90);
+  // Wi-Fi switched off and on, or a setup AP, during an outage must not delay the next probe.
+  driver.connected=false;run(200);assert(NativeWifiOutage.probed>=180);
+  WifiDisable();WifiEnable();probes=0;run(25);assert(probes==1);
+  run(200);manager_active=true;run(5);manager_active=false;probes=0;run(25);assert(probes==1);
+  driver.connected=true;run(90);
   // Never online since boot: wait longer, and do not open the setup AP on a dead radio.
   driver.connected=false;radio_answers=false;
   NativeWifiOutage={};NativeWifiOutage.since=UpTime();
