@@ -95,9 +95,9 @@ there to avoid a duplicate. `SetOption19 1` clears all of these entities togethe
 Tasmota discovery message; Tasmota resets it to 0 at the next restart.
 
 Both lights accept `"transition"` in seconds (up to one hour) for a single change, also with
-`Fade 0`; transitions shorter than 300 ms take 300 ms, 0 is immediate. When the night LED
-fades out this way, daylight is selected only after the fade. Flash is announced as
-unsupported.
+`Fade 0`; transitions shorter than 300 ms take 300 ms, 0 is immediate and also ends a
+running fade. When the night LED fades out this way, daylight is selected only after the
+fade. Flash is announced as unsupported.
 
 Further entities of the device: select `_poweronmode` (`LampPowerOnMode`), texts `_nightstart`
 and `_nightend` (`LampNightStart`, `LampNightEnd`), button `_restart` and the diagnostic sensor

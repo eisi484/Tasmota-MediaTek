@@ -67,4 +67,23 @@ assert set(cleared) - set(messages) == {"homeassistant/switch/0123456789AB_lampn
 assert not any(cleared.values())
 named = run('-DLAMP_NAME_NIGHT_LIGHT="Nachtlicht"')
 assert json.loads(named["homeassistant/light/0123456789AB_nightlight/config"])["name"] == "Nachtlicht"
+# Every name can be changed alone. The longest names still fit; unusable ones stop the build.
+DEFAULTS = dict(re.findall(r'#define (LAMP_NAME_\w+)\s+"(.*)"', block.group()))
+assert len(DEFAULTS) == 12
+for name in DEFAULTS:
+    changed = "\n".join(run(f'-D{name}="Changed"').values())
+    assert "Changed" in changed
+    for other in set(DEFAULTS.values()) - {DEFAULTS[name]}:
+        assert other in changed, (name, other)
+longest = run(*(f'-D{name}="{i % 10}{"ä" * 15}x"' for i, name in enumerate(DEFAULTS)))
+for topic, payload in longest.items():
+    size = len(payload.encode())
+    assert size < LIMIT and len(topic) + size < 1200 - 2 * 40 - 20, (topic, size)
+    assert not payload or json.loads(payload)
+for name, value in (("LAMP_NAME_POWER_ON_3", "It's late"), ("LAMP_NAME_POWER_ON_3", ""),
+                    ("LAMP_NAME_RESTART", "x" * 33), ("LAMP_NAME_RESTART", r'a\"b'), ("LAMP_NAME_RESTART", r"a\\b")):
+    result = subprocess.run([options.cxx, "-std=c++17", f'-D{name}="{value}"', "-I" + str(output), "-fsyntax-only",
+                             str(HERE / "discovery_test.cpp")], capture_output=True, encoding="utf-8")
+    assert result.returncode and name + ": 1 to 32 bytes" in result.stderr, (name, value, result.stderr)
+assert json.loads(run('-DLAMP_NAME_RESTART="Kid\'s"')["homeassistant/button/0123456789AB_restart/config"])["name"] == "Kid's"
 print("Home Assistant discovery tests passed: 7 entities, topics, templates, size, removal and names")

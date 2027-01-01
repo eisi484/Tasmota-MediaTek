@@ -204,6 +204,8 @@ void CmndLampNightLight(void) {
         YlxdRequestTransition(data);
         fading = YlxdTransition > 0;
         ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
+      } else if (fading) {
+        YlxdRequestTransition(data);  // 0 ends the fade now
       }
       // Not a choice for the next switch-on: the schedule still decides then.
       YlxdPending = YlxdExplicit = false;
@@ -262,9 +264,9 @@ void CmndLampDayLight(void) {
       if (kelvin > 0) LightSetColorTemp(YlxdMired(kelvin));
       Light.update = true;
       if (!YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_ON, SRC_LIGHT);
-    } else if (!on && !Settings->lamp_night && YlxdWhitePower()) {
+    } else if (!on && !Settings->lamp_night && (YlxdWhitePower() || YlxdFade.active())) {
       YlxdRequestTransition(data);
-      ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
+      if (YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
     }
   }
   YlxdDayLightResponse();
@@ -461,9 +463,10 @@ bool Xlgt12(uint32_t function) {
           LightGetFadeSetting() ? LightGetSpeedSetting()*500u : 0;
       const uint32_t duration=(!TasmotaGlobal.skip_light_fade &&
           Light.fade_initialized && Settings->light_scheme == LS_POWER) ? requested : 0;
+      const bool finish=!YlxdTransition && YlxdFade.active();  // "transition":0 to the same target
       YlxdTransition=-1;
       const uint32_t now=millis();
-      if (!ylxd01yl::equal(YlxdRequest.white,target) ||
+      if (finish || !ylxd01yl::equal(YlxdRequest.white,target) ||
           YlxdRequest.white_brightness!=(power?dimmer:0) || YlxdRequest.night!=Settings->lamp_night) {
         YlxdRequest.white=target; YlxdRequest.white_brightness=power?dimmer:0;
         YlxdRequest.night=Settings->lamp_night;

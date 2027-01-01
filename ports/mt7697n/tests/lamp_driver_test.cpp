@@ -373,6 +373,24 @@ int main() {
     assert(!Settings->lamp_night && !duties[31] && (duties[32]||duties[33]));
     fade_out();request(CmndLampDayLight,"ON");wait(600);
     assert(!Settings->lamp_night && !YlxdNightOff && !duties[31] && (duties[32]||duties[33]));
+    // "transition":0 ends a running fade to the same target at once; a longer one does not restart it.
+    fade_out();request(CmndLampNightLight,"{\"state\":\"OFF\",\"transition\":9}");wait(3010);
+    assert(!duties[31] && !Settings->lamp_night && !YlxdNightOff);
+    fade_out();request(CmndLampNightLight,"{\"state\":\"OFF\",\"transition\":0}");
+    assert(!duties[31] && !Light.fade_running);wait(10);
+    assert(!Settings->lamp_night && !YlxdNightOff && Settings->lamp_night_dimmer==50 && YlxdTransition<0);
+    assert(!duties[32] && !duties[33]);
+    request(CmndLampDayLight,"{\"state\":\"ON\",\"brightness\":20,\"transition\":0}");
+    request(CmndLampDayLight,"{\"state\":\"ON\",\"brightness\":80,\"transition\":9}");wait(1000);
+    assert(Light.fade_running && duties[32]+duties[33]);
+    const uint32_t partial=duties[32]+duties[33];
+    request(CmndLampDayLight,"{\"state\":\"ON\",\"brightness\":80,\"transition\":0}");
+    assert(!Light.fade_running && duties[32]+duties[33]>partial);
+    request(CmndLampDayLight,"{\"state\":\"OFF\",\"transition\":9}");wait(1000);
+    request(CmndLampDayLight,"OFF");wait(1000);assert(Light.fade_running && duties[32]+duties[33]);
+    request(CmndLampDayLight,"{\"state\":\"OFF\",\"transition\":0}");
+    assert(!Light.fade_running && !duties[32] && !duties[33] && !(Light.power&kWhite) && YlxdTransition<0);
+    request(CmndLampDayLight,"{\"state\":\"OFF\",\"transition\":5}");assert(YlxdTransition<0 && !Light.update);
     // Settings and the silence counter for Home Assistant.
     YlxdStateRefresh();wait(10);
     assert(last["stat/lamp/LAMPSTATE"]=="{\"PowerOnMode\":0,\"NightStart\":\"22:00\",\"NightEnd\":\"06:00\",\"Silences\":0}");

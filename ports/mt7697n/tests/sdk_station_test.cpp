@@ -236,6 +236,7 @@ int main() {
   gateway_known=false;link_status=0;poll(1,false);link_status=1;
   poll(30,false);assert(dhcp_calls==leases && station_diagnostics().static_fallbacks==0);
   poll(1,false);assert(station_diagnostics().static_fallbacks==1 && !iface.ip_addr.addr);
+  assert(!dns_set[0] && !dns_set[1]);
   poll(1,false);assert(dhcp_calls==leases+1);
   iface.ip_addr.addr=9;iface.lease=true;poll(40,true);
   assert(dhcp_calls==leases+1 && station_diagnostics().static_fallbacks==1);
@@ -243,7 +244,8 @@ int main() {
   link_status=0;poll(1,false);link_status=1;poll(1,false);assert(iface.ip_addr.addr==fixed.ip && !iface.lease);
   gateway_known=true;poll(1,true);
   // An answer remembered from before the link was lost does not count.
-  link_status=0;poll(1,false);gateway_known=true;link_status=1;poll(5,false);gateway_known=true;poll(1,true);
+  dns_set[0]=dns_set[1]=7;link_status=0;poll(1,false);assert(!dns_set[0] && !dns_set[1]);
+  gateway_known=true;link_status=1;poll(5,false);gateway_known=true;poll(1,true);
   // An invalid or removed address means DHCP.
   for (const StaticIp& none : {StaticIp{},StaticIp{0x3200A8C0,0x0101A8C0,0x00FFFFFF,0,0}}) {
     const int before_dhcp=dhcp_calls;

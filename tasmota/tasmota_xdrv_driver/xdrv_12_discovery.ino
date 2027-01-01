@@ -243,7 +243,7 @@ void TasDiscoverMessage(void) {
  * counterpart, and the lamp settings as Home Assistant MQTT entities that join the Tasmota
  * device through its MAC connection. SetOption19 1 removes them until the next restart.
  *
- * The names can be changed in user_config_override.h. No quotes or backslashes.
+ * Each name can be changed in user_config_override.h: up to 32 bytes, no quotes or backslashes.
 \*********************************************************************************************/
 
 #ifndef LAMP_NAME_MAIN_LIGHT
@@ -254,14 +254,26 @@ void TasDiscoverMessage(void) {
 #endif
 #ifndef LAMP_NAME_POWER_ON
 #define LAMP_NAME_POWER_ON       "After power cut"
+#endif
+#ifndef LAMP_NAME_POWER_ON_0
 #define LAMP_NAME_POWER_ON_0     "Main light"
+#endif
+#ifndef LAMP_NAME_POWER_ON_1
 #define LAMP_NAME_POWER_ON_1     "Last used"
+#endif
+#ifndef LAMP_NAME_POWER_ON_2
 #define LAMP_NAME_POWER_ON_2     "Night light"
+#endif
+#ifndef LAMP_NAME_POWER_ON_3
 #define LAMP_NAME_POWER_ON_3     "By time"
+#endif
+#ifndef LAMP_NAME_POWER_ON_4
 #define LAMP_NAME_POWER_ON_4     "By season"
 #endif
 #ifndef LAMP_NAME_NIGHT_START
 #define LAMP_NAME_NIGHT_START    "Night light from"
+#endif
+#ifndef LAMP_NAME_NIGHT_END
 #define LAMP_NAME_NIGHT_END      "Night light until"
 #endif
 #ifndef LAMP_NAME_RESTART
@@ -270,6 +282,27 @@ void TasDiscoverMessage(void) {
 #ifndef LAMP_NAME_SILENCES
 #define LAMP_NAME_SILENCES       "Connection silences"
 #endif
+// A name must fit into the message, and a quote would break the JSON text or the template list.
+// The sketch builder removes default arguments, so none here.
+struct LampName {
+  static constexpr bool valid(const char* name, bool listed, unsigned length) {
+    return !*name ? length > 0 :
+           length < 32 && *name != '"' && *name != '\\' && !(listed && *name == '\'') &&
+           valid(name + 1, listed, length + 1);
+  }
+};
+static_assert(LampName::valid(LAMP_NAME_MAIN_LIGHT, false, 0), "LAMP_NAME_MAIN_LIGHT: 1 to 32 bytes, no double quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_NIGHT_LIGHT, false, 0), "LAMP_NAME_NIGHT_LIGHT: 1 to 32 bytes, no double quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_POWER_ON, false, 0), "LAMP_NAME_POWER_ON: 1 to 32 bytes, no double quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_POWER_ON_0, true, 0), "LAMP_NAME_POWER_ON_0: 1 to 32 bytes, no quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_POWER_ON_1, true, 0), "LAMP_NAME_POWER_ON_1: 1 to 32 bytes, no quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_POWER_ON_2, true, 0), "LAMP_NAME_POWER_ON_2: 1 to 32 bytes, no quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_POWER_ON_3, true, 0), "LAMP_NAME_POWER_ON_3: 1 to 32 bytes, no quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_POWER_ON_4, true, 0), "LAMP_NAME_POWER_ON_4: 1 to 32 bytes, no quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_NIGHT_START, false, 0), "LAMP_NAME_NIGHT_START: 1 to 32 bytes, no double quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_NIGHT_END, false, 0), "LAMP_NAME_NIGHT_END: 1 to 32 bytes, no double quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_RESTART, false, 0), "LAMP_NAME_RESTART: 1 to 32 bytes, no double quotes or backslashes");
+static_assert(LampName::valid(LAMP_NAME_SILENCES, false, 0), "LAMP_NAME_SILENCES: 1 to 32 bytes, no double quotes or backslashes");
 #define LAMP_POWER_ON_LIST "['" LAMP_NAME_POWER_ON_0 "','" LAMP_NAME_POWER_ON_1 "','" \
   LAMP_NAME_POWER_ON_2 "','" LAMP_NAME_POWER_ON_3 "','" LAMP_NAME_POWER_ON_4 "']"
 

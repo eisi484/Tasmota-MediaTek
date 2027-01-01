@@ -103,6 +103,10 @@ class Lamp:
         for name in zero:
             if name in symbols:
                 self.hook(symbols[name], lambda: 0)
+        # Only in a --network-trace build: the log and the radio details in it.
+        for name in symbols:
+            if "network_trace_printf" in name or name in ("wifi_config_get_bssid", "wifi_config_get_channel", "wifi_config_get_rx_filter",):
+                self.hook(symbols[name], lambda: 0)
         for name in ("millis", "variant_millis", "sys_now"):
             self.hook(symbols[name], lambda: self.now)
         for name in ("iprintf", "printf", "abort"):
@@ -224,6 +228,10 @@ class Lamp:
     def address(self):
         return ".".join(str(b) for b in self.cpu.mem_read(NETIF + N_IP, 4))
 
+    def dns(self):
+        servers = [self.call(find("station_dns_server"), i) for i in range(2)]
+        return [".".join(str(b) for b in struct.pack("<I", s)) for s in servers]
+
     def heap(self):
         return struct.unpack("<H", self.cpu.mem_read(symbols["lwip_stats"] + 172, 2))[0]
 
@@ -250,7 +258,7 @@ assert lamp.address() == GOOD[0] and not lamp.router.dhcp_messages
 
 # Wrong settings: the lamp must take a lease and stay online with it.
 WRONG = {
-    "unused gateway": ("192.0.2.50", "192.0.2.99", "255.255.255.0", "192.0.2.99", "0.0.0.0"),
+    "unused gateway": ("192.0.2.50", "192.0.2.99", "255.255.255.0", "192.0.2.99", "192.0.2.98"),
     "other network": ("198.51.100.50", "198.51.100.1", "255.255.255.0", "198.51.100.1", "0.0.0.0"),
     "gateway outside the subnet": ("192.0.2.50", "198.51.100.1", "255.255.255.0", "0.0.0.0", "0.0.0.0"),
     "no gateway": ("192.0.2.50", "0.0.0.0", "255.255.255.0", "0.0.0.0", "0.0.0.0"),
@@ -264,6 +272,7 @@ for name, config in WRONG.items():
     slowest = max(slowest, taken)
     assert lamp.address() == "192.0.2.77", (name, lamp.address())
     assert lamp.seconds(200) and lamp.address() == "192.0.2.77", name
+    assert lamp.dns() == ["192.0.2.1", "0.0.0.0"], (name, lamp.dns())  # the router offers one server
 
 # DHCP fails too at first: the client keeps asking and recovers.
 lamp = Lamp(Router(dhcp=False))

@@ -47,6 +47,12 @@ struct Request { bool link; bool reset; bool online; bool ok; bool probe; sys_se
   unsigned dhcp_state; unsigned dhcp_tries;
 #endif
 };
+// DHCP only replaces the servers it offers, so the old ones must go with the old address.
+void clear_address(netif* sta) {
+  netif_set_addr(sta, IP4_ADDR_ANY, IP4_ADDR_ANY, IP4_ADDR_ANY);
+  dns_setserver(0, IP4_ADDR_ANY);
+  dns_setserver(1, IP4_ADDR_ANY);
+}
 void update_static(netif* sta, Request& request) {
   if (!static_running) {
     if (dhcp_running) dhcp_stop(sta);
@@ -75,7 +81,7 @@ void update_static(netif* sta, Request& request) {
     } else if (request.now - static_since >= kStaticLimitMs) {
       static_running = false;
       static_failed = request.fallback = true;  // The next poll starts DHCP
-      netif_set_addr(sta, IP4_ADDR_ANY, IP4_ADDR_ANY, IP4_ADDR_ANY);
+      clear_address(sta);
     } else if (request.now - static_asked >= 1000) {
       static_asked = request.now;
       etharp_request(sta, &sta->gw);
@@ -91,7 +97,7 @@ void update_interface(void* argument) {
       dhcp_stop(sta);
       dhcp_running = static_running = static_failed = false;
       netif_set_link_down(sta);
-      netif_set_addr(sta, IP4_ADDR_ANY, IP4_ADDR_ANY, IP4_ADDR_ANY);
+      clear_address(sta);
     } else if (request.address.ip && !static_failed) {
       update_static(sta, request);
     } else if (!dhcp_running) {

@@ -280,8 +280,8 @@ def main():
                        check=True)
         subprocess.run([sys.executable, str(HERE / "tests/ota_activation_arm_test.py"),
                         str(elf)], check=True)
-        subprocess.run([sys.executable, str(HERE / "tests/boot_retention_arm_test.py"),
-                        str(elf)], check=True)
+        for test in ("boot_retention_arm_test.py", "closed_connections_arm_test.py", "static_ip_arm_test.py"):
+            subprocess.run([sys.executable, str(HERE / "tests" / test), str(elf)], check=True)
     binary = BUILD / (artifact + ".bin")
     command("arm-none-eabi-objcopy", ["-O", "binary", elf.as_posix(), binary.as_posix()])
     if options.platform:
