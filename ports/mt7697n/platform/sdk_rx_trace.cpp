@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "rx_trace.h"
 #include "tcp_diagnostics.h"
+#include "station_rx.h"
 #include <atomic>
 #include <stdio.h>
 #include <stdarg.h>
@@ -25,6 +26,7 @@ extern "C" err_t __wrap_tcpip_input(struct pbuf* packet, struct netif* iface) {
   } else if (iface->name[0]=='a' && iface->name[1]=='p') {
     ++ap_frames;if (reply) ++ap_dhcp;
   }
+  mt7697::observe_station_frame(packet,iface);
   const auto result=__real_tcpip_input(packet,iface);
   mt7697::record_tcp_ingress(header,length,result);
   return result;

@@ -24,10 +24,9 @@ with args.elf.open("rb") as stream:
 for name in ("wpa_supplicant_add_iface", "os_zalloc", "wpa_config_read",
              "wpa_config_alloc_new_conf", "os_strlcpy"):
     assert "__wrap_" + name not in symbols, name
-for name in ("malloc", "calloc", "realloc", "free", "wifi_init"):
+for name in ("malloc", "calloc", "realloc", "free", "wifi_init", "tcpip_input"):
     assert "__wrap_" + name in symbols, name
-for name in ("tcpip_input", "tcp_input"):
-    assert ("__wrap_" + name in symbols) == args.network_trace, name
+assert ("__wrap_tcp_input" in symbols) == args.network_trace
 for marker in (b"SDKTRACE ", b"DBG: Main alive", b"DBG: Loop entered",
                b"DBG: RTC polled", b"DBG: NTP polled", b"DBG: OTA polled",
                b"DBG: Scheduler returned", b"DBG: First loop complete",

@@ -13,6 +13,8 @@ bool station_online();
 bool station_recover(RecoveryStep step, const char* ssid, const char* password);
 // Connection-failure event, called from the SDK's Wi-Fi task.
 void station_failure_event(uint32_t code);
+// A frame addressed to the station arrived. Called from the SDK's receive path.
+void station_frame_received();
 // Counters since boot, for WifiStatus. Failures of an outage stay readable after it.
 struct StationDiagnostics {
   unsigned init_ms = 0;              // Duration of the radio initialization
@@ -20,6 +22,7 @@ struct StationDiagnostics {
   unsigned idle_disconnects = 0;     // Disconnect rejected without an association
   int disconnect_result = 0;         // Last negative disconnect result
   int reload_result = 0, radio_result = 0;  // Last recovery results
+  unsigned silences = 0;             // Associated with a lease, but nothing was received
   const char* failed_step = "none";  // Last failed start step
   std::atomic<unsigned> failures{0}, failure_code{0};
 };

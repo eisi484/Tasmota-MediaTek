@@ -68,6 +68,8 @@ void netif_set_up(netif* n) {assert(tcpip);n->up=true;}
 void netif_set_default(netif*) {assert(tcpip);}
 void netif_set_addr(netif* n,const ip_addr_t* ip,const ip_addr_t*,const ip_addr_t*) {assert(tcpip);n->ip_addr=*ip;}
 int netif_is_link_up(netif* n) {assert(tcpip);return n->link;}
+static int arp_calls=0,arp_error=0;
+int etharp_request(netif* n,const ip_addr_t* ip) {assert(tcpip && ip==&n->gw);++arp_calls;return arp_error;}
 int dhcp_start(netif*) {assert(tcpip);++dhcp_calls;return dhcp_error;}
 void dhcp_stop(netif* n) {assert(tcpip);n->lease=false;}
 int dhcp_supplied_address(netif* n) {assert(tcpip);return n->lease;}
@@ -185,5 +187,32 @@ int main() {
   radio_mode=WIFI_MODE_STA_ONLY;
   station_failure_event(0x1234);
   assert(station_diagnostics().failures==1 && station_diagnostics().failure_code==0x1234);
+  // Associated with a lease, but nothing arrives: the gateway is asked, then it counts as offline.
+  const auto poll=[](unsigned seconds,bool expected) {
+    for (unsigned i=0;i<seconds;++i) {clock_ms+=1000;assert(station_online()==expected);}
+  };
+  assert(station_start("router","password"));link_status=1;assert(!station_online());
+  iface.ip_addr.addr=7;iface.lease=true;iface.gw.addr=1;
+  clock_ms=UINT32_MAX-30000;  // the clock wraps during the silence
+  assert(station_online());arp_calls=0;
+  poll(9,true);assert(arp_calls==0);poll(1,true);assert(arp_calls==1);
+  station_frame_received();poll(59,true);assert(arp_calls>=5);
+  station_frame_received();poll(1,true);poll(59,true);
+  const unsigned silences=station_diagnostics().silences;
+  poll(1,false);assert(station_diagnostics().silences==silences+1);
+  const int probes=arp_calls;poll(300,false);
+  assert(arp_calls>=probes+29 && station_diagnostics().silences==silences+1);
+  assert(iface.lease && iface.link);
+  station_frame_received();poll(1,true);
+  // A failing transmission counts as an unanswered probe.
+  arp_error=-1;poll(59,true);poll(1,false);arp_error=0;
+  // A new association starts afresh.
+  link_status=0;poll(1,false);link_status=1;poll(1,false);
+  iface.ip_addr.addr=8;iface.lease=true;poll(60,true);poll(1,false);
+  // A blocked main loop alone is not silence: probes must have gone unanswered.
+  station_frame_received();poll(1,true);clock_ms+=120000;assert(station_online());
+  poll(29,true);poll(1,false);
+  // Without a gateway nobody has to answer.
+  station_frame_received();iface.gw.addr=0;arp_calls=0;poll(300,true);assert(arp_calls==0);
   puts("SDK station: thread ownership, fresh leases, DNS servers, WPA2/AES, failure paths passed");
 }
