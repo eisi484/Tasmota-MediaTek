@@ -128,8 +128,9 @@ The SDK can keep reporting a connection while no traffic passes; a scan left a C
 such a state for more than 17 minutes. The lamp therefore counts frames addressed to it. After
 ten seconds without any it sends an ARP request to the gateway every ten seconds. After 60
 seconds and four unanswered requests it counts as offline and the steps above apply; one
-received frame ends this. `Silences` in `WifiStatus` counts these cases since boot. Not
-confirmed on hardware yet.
+received frame ends this. `Silences` in `WifiStatus` counts these cases since boot. On a
+Ceiling 3 cut off by a scan, the radio did not answer either and the lamp restarted itself;
+it was online again about two minutes after the scan.
 
 Independently, a supervisor restarts the lamp when the main loop stops for 60 seconds, and
 the 30-second hardware watchdog covers a stopped scheduler. Both report the restart reason
