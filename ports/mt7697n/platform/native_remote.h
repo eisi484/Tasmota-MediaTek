@@ -11,6 +11,7 @@ struct Status {
   uint32_t pairing_seconds;
 };
 // All API calls belong to the Tasmota main task. start() requires CONNSYS ready.
+bool has_paired();  // Reads the stored pairings; usable before start().
 bool start(uint32_t now);
 void poll(uint32_t now);
 bool pair(uint32_t now, unsigned seconds);

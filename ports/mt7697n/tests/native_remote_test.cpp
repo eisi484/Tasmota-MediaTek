@@ -35,8 +35,15 @@ int32_t wifi_config_get_mac_address(uint8_t port,uint8_t* p) {
 int hal_trng_init(void) { return 0; }
 int hal_trng_get_generated_random_number(uint32_t* p) { *p=0x12345678; return 0; }
 int hal_trng_deinit(void) { return 0; }
-int nvdm_read_data_item(const char*,const char*,uint8_t*,uint32_t*) { return NVDM_STATUS_ITEM_NOT_FOUND; }
-int nvdm_write_data_item(const char*,const char*,int,const uint8_t*,uint32_t) { ++saves; return save_ok?0:2; }
+static std::vector<uint8_t> stored_item;
+int nvdm_read_data_item(const char*,const char*,uint8_t* p,uint32_t* n) {
+  if (stored_item.empty()) return NVDM_STATUS_ITEM_NOT_FOUND;
+  assert(*n>=stored_item.size()); memcpy(p,stored_item.data(),stored_item.size());
+  *n=stored_item.size(); return 0;
+}
+int nvdm_write_data_item(const char*,const char*,int,const uint8_t* p,uint32_t n) {
+  ++saves; if (save_ok) stored_item.assign(p,p+n); return save_ok?0:2;
+}
 void bt_memory_init_packet(bt_memory_packet_t,char*,uint32_t) {}
 void bt_memory_init_control_block(bt_memory_control_block_t,char*,uint32_t) {}
 bt_status_t bt_gap_le_set_random_address(bt_bd_addr_ptr_t) { return api(); }
@@ -100,6 +107,7 @@ static void begin_pair() {
   assert(written==std::vector<uint8_t>({0x12,6,0,0x90,0xca,0x85,0xde}));
 }
 int main() {
+  assert(!has_paired());
   assert(start(now));
   const uint8_t address[]={0x7d,0xae,0xab,0xdc,0x11,0x78};
   assert(!memcmp(public_address,address,6));
@@ -124,6 +132,7 @@ int main() {
   bt_app_event_callback(BT_GATTC_READ_CHARC,0,&read);
   memset(read_pdu,0,sizeof(read_pdu)); poll(++now);
   assert(state==Disconnecting && saves==1 && records.device[0].pid==0x153);
+  assert(has_paired());
   assert(!memcmp(records.device[0].key,beacon_vectors[0].key,12));
   disconnected();
   now+=40000; poll(now); assert(state==Scanning); // No stale transaction timeout.
@@ -140,7 +149,7 @@ int main() {
   assert(action(code) && code==0); assert(action(code) && code==1); assert(!action(code));
   assert(counters.duplicates==1);
   save_ok=false; assert(!forget(0)); assert(records.device[0].pid==0x153);
-  save_ok=true; assert(forget(0)); assert(!records.device[0].pid);
+  save_ok=true; assert(has_paired() && forget(0)); assert(!records.device[0].pid && !has_paired());
   begin_pair();
   event(BT_GATTC_WRITE_CHARC,5,connection); assert(state==Disconnecting);
   disconnected();

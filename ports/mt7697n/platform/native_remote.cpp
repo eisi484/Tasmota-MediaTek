@@ -346,6 +346,15 @@ void advertisement(const Advertisement& a) {
 }
 } // namespace
 
+bool has_paired() {
+  Store stored{};
+  uint32_t size=sizeof(stored);
+  if (nvdm_read_data_item("Tasmota","ble_remotes",
+      reinterpret_cast<uint8_t*>(&stored),&size)!=NVDM_STATUS_OK ||
+      size!=sizeof(stored) || stored.version!=1) return false;
+  for (const auto& d:stored.device) if (d.pid) return true;
+  return false;
+}
 bool start(uint32_t now) {
   if (state!=Off) return state!=Fault;
   time_now=now;

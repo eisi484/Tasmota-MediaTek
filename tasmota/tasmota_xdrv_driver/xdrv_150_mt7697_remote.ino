@@ -4,6 +4,8 @@
 #include <platform/native_remote.h>
 
 bool NativeRemoteStarted=false;
+bool NativeRemoteChecked=false;
+unsigned NativeRemotePendingPair=0;
 unsigned NativeRemoteLastState=255;
 int NativeRemoteCtDirection=1;
 uint32_t NativeRemoteUnsupported=0;
@@ -19,10 +21,26 @@ void CmndRemoteStatus(void) {
     s.invalid,s.decrypted,s.duplicates,s.actions,NativeRemoteUnsupported,
     s.paired,s.failures,s.last_error,s.last_pid,s.last_rssi,s.last_code);
 }
+bool NativeRemoteStart(void) {
+  NativeRemoteStarted=true;
+  const bool ok=mt7697::remote::start(millis());
+  AddLog(ok?LOG_LEVEL_INFO:LOG_LEVEL_ERROR,PSTR("BLE: Remote receiver %s"),
+         ok?"starting":"failed");
+  return ok;
+}
 void CmndRemotePair(void) {
   bool ok=false;
-  if (XdrvMailbox.data_len && XdrvMailbox.payload>=0 && XdrvMailbox.payload<=120)
-    ok=mt7697::remote::pair(millis(),XdrvMailbox.payload);
+  if (XdrvMailbox.data_len && XdrvMailbox.payload>=0 && XdrvMailbox.payload<=120) {
+    if (!NativeRemoteStarted && XdrvMailbox.payload>0 && wifi_ready()) {
+      // No remote is paired, so the receiver is off: start it, pair once it scans.
+      NativeRemoteChecked=true;
+      ok=NativeRemoteStart();
+      if (ok) NativeRemotePendingPair=XdrvMailbox.payload;
+    } else {
+      NativeRemotePendingPair=0;
+      ok=mt7697::remote::pair(millis(),XdrvMailbox.payload);
+    }
+  }
   ResponseCmndChar(ok?"Done":"Use 0..120 seconds when scanning");
 }
 void CmndRemoteForget(void) {
@@ -90,11 +108,10 @@ void NativeRemoteAction(uint32_t code) {
 bool Xdrv150(uint32_t function) {
   switch (function) {
     case FUNC_LOOP:
-      if (!NativeRemoteStarted && millis()>=10000 && wifi_ready()) {
-        NativeRemoteStarted=true;
-        const bool ok=mt7697::remote::start(millis());
-        AddLog(ok?LOG_LEVEL_INFO:LOG_LEVEL_ERROR,PSTR("BLE: Remote receiver %s"),
-               ok?"starting":"failed");
+      if (!NativeRemoteChecked && millis()>=10000 && wifi_ready()) {
+        NativeRemoteChecked=true;
+        // Without a paired remote, BLE and its passive scan stay off.
+        if (mt7697::remote::has_paired()) NativeRemoteStart();
       }
       if (NativeRemoteStarted) {
         mt7697::remote::poll(millis());
@@ -102,6 +119,10 @@ bool Xdrv150(uint32_t function) {
         // One light action per pass, preserving fairness for HTTP/Wi-Fi/OTA.
         if (mt7697::remote::action(code)) NativeRemoteAction(code);
         const auto s=mt7697::remote::status(millis());
+        if (NativeRemotePendingPair && s.state==4) {
+          mt7697::remote::pair(millis(),NativeRemotePendingPair);
+          NativeRemotePendingPair=0;
+        }
         if (s.failures!=NativeRemoteLastFailures || s.paired!=NativeRemoteLastPaired) {
           AddLog(s.failures!=NativeRemoteLastFailures?LOG_LEVEL_ERROR:LOG_LEVEL_INFO,
                  PSTR("BLE: Remote pairings %u, failures %u, error %u"),

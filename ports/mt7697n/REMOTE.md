@@ -25,7 +25,9 @@ are not used.
 | `RemoteForget 0` | Remove all paired remotes |
 
 Pairing is explicitly enabled rather than opening automatically at every boot.
-The scanner must be in state 4 before opening a window. A success or failure
+The receiver starts only when at least one remote is paired; otherwise BLE stays
+off. `RemotePair` starts it when needed and opens the window as soon as it scans.
+If it is already running, it must be in state 4. A success or failure
 closes the window; use `RemotePair 60` again after a failed attempt.
 An unmarked remote is identified from its advertised product ID.
 
