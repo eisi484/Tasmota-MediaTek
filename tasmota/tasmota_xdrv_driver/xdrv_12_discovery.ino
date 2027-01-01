@@ -239,58 +239,101 @@ void TasDiscoverMessage(void) {
 #ifdef USE_YLXD01YL_LIGHT
 /*********************************************************************************************\
  * YLXD01YL / Yeelight ceiling: the dedicated night LED (LampNight) is not a Tasmota light
- * channel, so hatasmota cannot show it. Announce it, and the main LEDs as its exclusive
- * counterpart, as Home Assistant MQTT lights that join the Tasmota device through its MAC
- * connection. SetOption19 1 removes them again.
+ * channel, so hatasmota cannot show it. Announce it, the main LEDs as its exclusive
+ * counterpart, and the lamp settings as Home Assistant MQTT entities that join the Tasmota
+ * device through its MAC connection. SetOption19 1 removes them until the next restart.
+ *
+ * The names can be changed in user_config_override.h. No quotes or backslashes.
 \*********************************************************************************************/
 
-void TasDiscoverLampNight(void) {
-  char stopic[TOPSZ];
+#ifndef LAMP_NAME_MAIN_LIGHT
+#define LAMP_NAME_MAIN_LIGHT     "Main light"
+#endif
+#ifndef LAMP_NAME_NIGHT_LIGHT
+#define LAMP_NAME_NIGHT_LIGHT    "Night light"
+#endif
+#ifndef LAMP_NAME_POWER_ON
+#define LAMP_NAME_POWER_ON       "After power cut"
+#define LAMP_NAME_POWER_ON_0     "Main light"
+#define LAMP_NAME_POWER_ON_1     "Last used"
+#define LAMP_NAME_POWER_ON_2     "Night light"
+#define LAMP_NAME_POWER_ON_3     "By time"
+#define LAMP_NAME_POWER_ON_4     "By season"
+#endif
+#ifndef LAMP_NAME_NIGHT_START
+#define LAMP_NAME_NIGHT_START    "Night light from"
+#define LAMP_NAME_NIGHT_END      "Night light until"
+#endif
+#ifndef LAMP_NAME_RESTART
+#define LAMP_NAME_RESTART        "Restart"
+#endif
+#ifndef LAMP_NAME_SILENCES
+#define LAMP_NAME_SILENCES       "Connection silences"
+#endif
+#define LAMP_POWER_ON_LIST "['" LAMP_NAME_POWER_ON_0 "','" LAMP_NAME_POWER_ON_1 "','" \
+  LAMP_NAME_POWER_ON_2 "','" LAMP_NAME_POWER_ON_3 "','" LAMP_NAME_POWER_ON_4 "']"
+
+// Announce one entity, or clear it with SetOption19 1. An empty command or state leaves out
+// that topic; details holds further JSON members.
+void TasDiscoverLampEntity(const char* component, const char* id, const char* name,
+                           const char* command, const char* state, const char* details) {
+  char topic[TOPSZ];
+  ResponseClear();
+  if (!Settings->flag.hass_discovery) {                        // SetOption19 0: announce
+    Response_P(PSTR("{\"name\":\"%s\",\"uniq_id\":\"%s_%s\",%s"), name, NetworkUniqueId().c_str(), id, details);
+    if (command[0]) {
+      GetTopic_P(topic, CMND, TasmotaGlobal.mqtt_topic, command);
+      ResponseAppend_P(PSTR(",\"cmd_t\":\"%s\""), topic);
+    }
+    if (state[0]) {
+      GetTopic_P(topic, STAT, TasmotaGlobal.mqtt_topic, state);
+      ResponseAppend_P(PSTR(",\"stat_t\":\"%s\""), topic);
+    }
+    GetTopic_P(topic, TELE, TasmotaGlobal.mqtt_topic, S_LWT);
+    ResponseAppend_P(PSTR(",\"avty_t\":\"%s\",\"pl_avail\":\"" MQTT_LWT_ONLINE "\",\"pl_not_avail\":\"" MQTT_LWT_OFFLINE "\","
+                          "\"dev\":{\"cns\":[[\"mac\",\"%s\"]]}}"), topic, NetworkMacAddress().c_str());
+  }
+  snprintf_P(topic, sizeof(topic), PSTR("homeassistant/%s/%s_%s/config"), component, NetworkUniqueId().c_str(), id);
+  MqttPublish(topic, true);
+}
+
+void TasDiscoverLamp(void) {
   // Earlier builds announced the night LED as a switch: remove that entity.
+  char stopic[TOPSZ];
   ResponseClear();
   snprintf_P(stopic, sizeof(stopic), PSTR("homeassistant/switch/%s_lampnight/config"), NetworkUniqueId().c_str());
   MqttPublish(stopic, true);
 
-  ResponseClear();
-  if (!Settings->flag.hass_discovery) {                        // SetOption19 0: announce
-    char cmnd_topic[TOPSZ];
-    char state_topic[TOPSZ];
-    char lwt_topic[TOPSZ];
-    GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR("LampNightLight"));
-    GetTopic_P(state_topic, STAT, TasmotaGlobal.mqtt_topic, PSTR("NIGHTLIGHT"));
-    GetTopic_P(lwt_topic, TELE, TasmotaGlobal.mqtt_topic, S_LWT);
-    Response_P(PSTR("{\"name\":\"Nachtlicht\",\"uniq_id\":\"%s_nightlight\",\"ic\":\"mdi:weather-night\","
-                    "\"schema\":\"json\",\"cmd_t\":\"%s\",\"stat_t\":\"%s\","
-                    "\"brightness\":true,\"bri_scl\":100,\"sup_clrm\":[\"brightness\"],"
-                    "\"avty_t\":\"%s\",\"pl_avail\":\"" MQTT_LWT_ONLINE "\",\"pl_not_avail\":\"" MQTT_LWT_OFFLINE "\","
-                    "\"dev\":{\"cns\":[[\"mac\",\"%s\"]]}}"),
-                    NetworkUniqueId().c_str(), cmnd_topic, state_topic, lwt_topic, NetworkMacAddress().c_str());
-  }
-  snprintf_P(stopic, sizeof(stopic), PSTR("homeassistant/light/%s_nightlight/config"), NetworkUniqueId().c_str());
-  MqttPublish(stopic, true);
-  YlxdNightLightRefresh();                                     // publish the state again
-
+  // Home Assistant assumes transition and flash support; the lamp has no flash.
+  TasDiscoverLampEntity("light", "nightlight", LAMP_NAME_NIGHT_LIGHT, "LampNightLight", "NIGHTLIGHT",
+    "\"ic\":\"mdi:weather-night\",\"schema\":\"json\",\"brightness\":true,\"bri_scl\":100,"
+    "\"sup_clrm\":[\"brightness\"],\"flash\":false");
   // The main (daylight) LEDs as the night LED's counterpart: on only while daylight is
   // selected, so the two lights are never on together (LampDayLight).
-  ResponseClear();
-  if (!Settings->flag.hass_discovery) {                        // SetOption19 0: announce
-    char cmnd_topic[TOPSZ];
-    char state_topic[TOPSZ];
-    char lwt_topic[TOPSZ];
-    GetTopic_P(cmnd_topic, CMND, TasmotaGlobal.mqtt_topic, PSTR("LampDayLight"));
-    GetTopic_P(state_topic, STAT, TasmotaGlobal.mqtt_topic, PSTR("DAYLIGHT"));
-    GetTopic_P(lwt_topic, TELE, TasmotaGlobal.mqtt_topic, S_LWT);
-    Response_P(PSTR("{\"name\":\"Hauptlicht\",\"uniq_id\":\"%s_daylight\",\"ic\":\"mdi:ceiling-light\","
-                    "\"schema\":\"json\",\"cmd_t\":\"%s\",\"stat_t\":\"%s\","
-                    "\"brightness\":true,\"bri_scl\":100,\"sup_clrm\":[\"color_temp\"],"
-                    "\"color_temp_kelvin\":true,\"min_kelvin\":2700,\"max_kelvin\":6500,"
-                    "\"avty_t\":\"%s\",\"pl_avail\":\"" MQTT_LWT_ONLINE "\",\"pl_not_avail\":\"" MQTT_LWT_OFFLINE "\","
-                    "\"dev\":{\"cns\":[[\"mac\",\"%s\"]]}}"),
-                    NetworkUniqueId().c_str(), cmnd_topic, state_topic, lwt_topic, NetworkMacAddress().c_str());
-  }
-  snprintf_P(stopic, sizeof(stopic), PSTR("homeassistant/light/%s_daylight/config"), NetworkUniqueId().c_str());
-  MqttPublish(stopic, true);
-  YlxdDayLightRefresh();                                       // publish the state again
+  TasDiscoverLampEntity("light", "daylight", LAMP_NAME_MAIN_LIGHT, "LampDayLight", "DAYLIGHT",
+    "\"ic\":\"mdi:ceiling-light\",\"schema\":\"json\",\"brightness\":true,\"bri_scl\":100,"
+    "\"sup_clrm\":[\"color_temp\"],\"color_temp_kelvin\":true,\"min_kelvin\":2700,\"max_kelvin\":6500,"
+    "\"flash\":false");
+  TasDiscoverLampEntity("select", "poweronmode", LAMP_NAME_POWER_ON, "LampPowerOnMode", "LAMPSTATE",
+    "\"ic\":\"mdi:power-settings\",\"ent_cat\":\"config\",\"ops\":[\"" LAMP_NAME_POWER_ON_0 "\",\""
+    LAMP_NAME_POWER_ON_1 "\",\"" LAMP_NAME_POWER_ON_2 "\",\"" LAMP_NAME_POWER_ON_3 "\",\"" LAMP_NAME_POWER_ON_4 "\"],"
+    "\"val_tpl\":\"{{ " LAMP_POWER_ON_LIST "[value_json.PowerOnMode] }}\","
+    "\"cmd_tpl\":\"{{ " LAMP_POWER_ON_LIST ".index(value) }}\"");
+  TasDiscoverLampEntity("text", "nightstart", LAMP_NAME_NIGHT_START, "LampNightStart", "LAMPSTATE",
+    "\"ic\":\"mdi:clock-start\",\"ent_cat\":\"config\",\"min\":5,\"max\":5,"
+    "\"pattern\":\"^([01][0-9]|2[0-3]):[0-5][0-9]$\",\"val_tpl\":\"{{ value_json.NightStart }}\"");
+  TasDiscoverLampEntity("text", "nightend", LAMP_NAME_NIGHT_END, "LampNightEnd", "LAMPSTATE",
+    "\"ic\":\"mdi:clock-end\",\"ent_cat\":\"config\",\"min\":5,\"max\":5,"
+    "\"pattern\":\"^([01][0-9]|2[0-3]):[0-5][0-9]$\",\"val_tpl\":\"{{ value_json.NightEnd }}\"");
+  TasDiscoverLampEntity("button", "restart", LAMP_NAME_RESTART, "Restart", "",
+    "\"dev_cla\":\"restart\",\"ent_cat\":\"config\",\"pl_prs\":\"1\"");
+  TasDiscoverLampEntity("sensor", "silences", LAMP_NAME_SILENCES, "", "LAMPSTATE",
+    "\"ic\":\"mdi:lan-disconnect\",\"ent_cat\":\"diagnostic\",\"stat_cla\":\"total_increasing\","
+    "\"val_tpl\":\"{{ value_json.Silences }}\"");
+  // Publish the states again
+  YlxdNightLightRefresh();
+  YlxdDayLightRefresh();
+  YlxdStateRefresh();
 }
 #endif  // USE_YLXD01YL_LIGHT
 
@@ -314,7 +357,7 @@ void TasDiscovery(void) {
   MqttPublish(stopic, true);
 
 #ifdef USE_YLXD01YL_LIGHT
-  TasDiscoverLampNight();
+  TasDiscoverLamp();
 #endif  // USE_YLXD01YL_LIGHT
 
   TasmotaGlobal.masterlog_level = LOG_LEVEL_NONE;              // Restore WebLog state

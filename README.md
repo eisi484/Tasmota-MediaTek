@@ -80,8 +80,15 @@ With MQTT configured, the lamp is discovered automatically:
 | Ambient light, Ceiling 4 only (RGB) | Tasmota |
 
 The Tasmota integration also creates a white light that covers main and night light
-together. Disable it in Home Assistant to avoid a duplicate. `SetOption19 1` turns this
-discovery off.
+together. Disable it in Home Assistant to avoid a duplicate.
+
+The device page also offers the behaviour after a power cut (`LampPowerOnMode`), the night
+light hours, a restart button and a counter of connections that went silent. Transitions in
+scenes and automations work for the main and night light. The names are English; set the
+`LAMP_NAME_...` defines in `user_config_override.h` and build with `--config-override` to
+change them.
+
+`SetOption19 1` removes the discovery, but only until the next restart.
 
 ## Lamp commands
 

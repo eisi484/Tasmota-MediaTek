@@ -19,7 +19,8 @@ calibrated PWM targets and ordinary setting-transition algorithm.
   daylight is selected. It reports ON only for daylight with power, so the main
   and night lights are never on together. State is published retained to
   `stat/<topic>/DAYLIGHT`; discovery announces it as a CCT light (2700–6500 K).
-  Both accept ON and OFF in any case and ignore other text.
+  Both accept ON and OFF in any case and ignore other text. JSON may add
+  `"transition"` in seconds for this change only.
 - `LampPowerOnMode 0` (default, schema 4) starts the white group as daylight
   after a power cut, for example from a wall switch or relay; `1` keeps the
   group used last; `2` starts as the night LED.

@@ -56,6 +56,7 @@ if __name__ == "__main__":
     subprocess.run([sys.executable, str(HERE / "sketch_test.py")], check=True)
     subprocess.run([sys.executable, str(HERE / "package_test.py")], check=True)
     subprocess.run([sys.executable, str(HERE / "remote_test.py"), "--cxx", options.cxx], check=True)
+    subprocess.run([sys.executable, str(HERE / "discovery_test.py"), "--cxx", options.cxx], check=True)
     ceiling3 = ["-DMT7697_LAMP_CEILING3"]
     ceiling4 = ["-DMT7697_LAMP_CEILING4"]
     for name, sources, defines in (

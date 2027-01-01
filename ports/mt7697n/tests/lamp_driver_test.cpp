@@ -130,6 +130,9 @@ hal_pwm_status_t hal_pwm_get_duty_cycle(hal_pwm_channel_t c,uint32_t* duty) {
   *duty=duties[c];return HAL_PWM_STATUS_OK;
 }
 }
+#include <platform/sdk_network.h>
+mt7697::StationDiagnostics diagnostics;
+const mt7697::StationDiagnostics& mt7697::station_diagnostics() {return diagnostics;}
 #include "../../../tasmota/tasmota_xlgt_light/xlgt_12_ylxd01yl.ino"
 int main() {
   assert(Xlgt12(FUNC_MODULE_INIT));
@@ -323,6 +326,60 @@ int main() {
       assert(!Settings->lamp_night && (Light.power&kWhite) && YlxdWhiteDimmer()==35);
       send(CmndLampDayLight,"OFF");
     }
+    // "transition" in seconds applies to this change only.
+    auto animate=[&](){if(Light.update){Light.update=false;Xlgt12(FUNC_SET_CHANNELS);}};
+    auto request=[&](void (*command)(),const char* text){
+      static char buffer[96];snprintf(buffer,sizeof(buffer),"%s",text);
+      XdrvMailbox.data=buffer;XdrvMailbox.data_len=strlen(buffer);XdrvMailbox.payload=atoi(buffer);
+      command();animate();
+    };
+    auto wait=[&](unsigned ms){now+=ms;Xlgt12(FUNC_LOOP);animate();};
+    send(CmndLampDayLight,"{\"state\":\"ON\",\"brightness\":20,\"color_temp\":2700}");
+    const uint32_t low=duties[32];
+    request(CmndLampDayLight,"{\"state\":\"ON\",\"transition\":2.5,\"brightness\":80}");
+    wait(1250);const uint32_t middle=duties[32];assert(middle>low && Light.fade_running);
+    wait(1200);assert(Light.fade_running && duties[32]>middle);
+    wait(60);assert(!Light.fade_running);const uint32_t high=duties[32];
+    request(CmndLampDayLight,"{\"state\":\"ON\",\"brightness\":20}");   // back to Speed: 500 ms
+    wait(510);assert(!Light.fade_running && duties[32]==low);
+    request(CmndLampDayLight,"{\"state\":\"ON\",\"brightness\":80,\"transition\":0}");
+    assert(!Light.fade_running && duties[32]==high);
+    request(CmndLampDayLight,"{\"state\":\"ON\",\"transition\":9}");       // no change: nothing is left over
+    assert(!Light.fade_running && YlxdTransition<0);
+    Settings->light_fade=0;
+    request(CmndLampDayLight,"{\"state\":\"OFF\",\"transition\":3}");      // also with Fade 0
+    wait(2900);assert(duties[32] && !(Light.power&kWhite));wait(110);assert(!duties[32]);
+    Settings->light_fade=1;
+    for (auto v:{std::make_pair("99999999999",3600000),{"3600.9",3600000},{"0.05",50},{"1.2345",1234},
+                 {"-1",-1},{"null",-1},{"x",-1}}) {
+      YlxdTransition=-1;YlxdRequestTransition((std::string("{\"transition\": ")+v.first+"}").c_str());
+      assert(YlxdTransition==v.second);
+    }
+    YlxdTransition=-1;
+    // The night LED fades out completely before daylight is selected again.
+    auto fade_out=[&](){
+      request(CmndLampNightLight,"{\"state\":\"ON\",\"brightness\":50,\"transition\":0}");
+      assert(Settings->lamp_night && duties[31]);
+      request(CmndLampNightLight,"{\"state\":\"OFF\",\"transition\":4}");
+      wait(1000);assert(duties[31] && !(Light.power&kWhite) && Settings->lamp_night);
+      assert(last["stat/lamp/NIGHTLIGHT"].find("\"OFF\"")!=std::string::npos);
+    };
+    fade_out();request(CmndLampNightLight,"{\"state\":\"OFF\"}");wait(1000);assert(duties[31]);  // repeated: goes on
+    wait(2100);assert(!duties[31] && !Settings->lamp_night && !YlxdNightOff && !duties[32] && !duties[33]);
+    assert(Settings->lamp_night_dimmer==50);
+    fade_out();request(CmndLampNightLight,"ON");wait(600);             // on again: stays the night LED
+    assert(Settings->lamp_night && !YlxdNightOff && duties[31]);
+    fade_out();Light.power|=kWhite;Light.update=true;animate();animate();wait(600);  // plain power on: daylight
+    assert(!Settings->lamp_night && !duties[31] && (duties[32]||duties[33]));
+    fade_out();request(CmndLampDayLight,"ON");wait(600);
+    assert(!Settings->lamp_night && !YlxdNightOff && !duties[31] && (duties[32]||duties[33]));
+    // Settings and the silence counter for Home Assistant.
+    YlxdStateRefresh();wait(10);
+    assert(last["stat/lamp/LAMPSTATE"]=="{\"PowerOnMode\":0,\"NightStart\":\"22:00\",\"NightEnd\":\"06:00\",\"Silences\":0}");
+    const unsigned quiet=publishes;wait(10);assert(publishes==quiet);
+    diagnostics.silences=2;wait(10);assert(publishes==quiet+1 && published.find("\"Silences\":2}")!=std::string::npos);
+    diagnostics.silences=0;wait(10);
+    send(CmndLampDayLight,"{\"state\":\"ON\",\"color_temp\":4000}");send(CmndLampDayLight,"OFF");
     send(CmndLampDayLight,"{\"brightness\":44,\"color_temp_kelvin\":2700}");  // no state: on
     assert((Light.power&kWhite) && YlxdWhiteDimmer()==44 && light_state.ct==250);
     Light.power=kAllOn;loop();

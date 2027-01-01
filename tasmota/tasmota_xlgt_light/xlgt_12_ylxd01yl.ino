@@ -3,6 +3,7 @@
 #define XLGT_12 12
 #include "ylxd01yl_fade.h"
 #include "ylxd01yl_clock.h"
+#include <platform/sdk_network.h>
 #ifdef MT7697_LAMP_CEILING4
 #include "ylxd01yl_ambient.h"
 #endif
@@ -31,6 +32,8 @@ constexpr uint32_t kYlxdWhiteDimmer = 2, kYlxdWhiteDevice = 2;
 constexpr uint32_t kYlxdWhitePower = 0xff, kYlxdAmbientPower = 0;
 constexpr uint32_t kYlxdWhiteDimmer = 0, kYlxdWhiteDevice = 1;
 #endif
+int32_t YlxdTransition = -1;  // duration in ms requested for the next change only, -1 none
+bool YlxdNightOff = false;    // night LED fading out on request: select daylight afterwards
 uint8_t YlxdWhiteDimmer(void) { return light_state.getDimmer(kYlxdWhiteDimmer); }
 bool YlxdWhitePower(void) { return Light.power & kYlxdWhitePower; }
 
@@ -54,6 +57,7 @@ bool YlxdApply(void) {
 // that group's dimmer.
 // The sketch builder generates prototypes, so no default arguments here.
 void YlxdSwitchGroup(uint32_t night, bool publish) {
+  YlxdNightOff = false;
   if (Settings->lamp_night == night) return;
   if (Settings->lamp_night) Settings->lamp_night_dimmer=YlxdWhiteDimmer();
   else Settings->lamp_day_dimmer=YlxdWhiteDimmer();
@@ -116,6 +120,22 @@ int YlxdJsonInt(const char* data, const char* key) {
   p = strchr(p, ':');
   return p ? atoi(p + 1) : -1;
 }
+// JSON "transition" in seconds, as sent by Home Assistant, for this change only.
+void YlxdRequestTransition(const char* data) {
+  const char* p = data[0] == '{' ? strstr(data, "\"transition\"") : nullptr;
+  if (p) p = strchr(p, ':');
+  if (!p) return;
+  p += 1 + strspn(p + 1, " ");
+  if (*p < '0' || *p > '9') return;
+  uint32_t ms = 0;
+  for (; *p >= '0' && *p <= '9'; ++p) if (ms < 3600) ms = ms * 10 + *p - '0';
+  ms = ms > 3600 ? 3600000 : ms * 1000;
+  if (*p == '.') {
+    for (uint32_t unit = 100; unit && *++p >= '0' && *p <= '9'; unit /= 10) ms += (*p - '0') * unit;
+  }
+  YlxdTransition = ms > 3600000 ? 3600000 : ms;
+  Light.update = true;  // Used up by this change even if nothing else differs
+}
 // Requested state of a LampNightLight or LampDayLight payload: 1 on, 0 off, -1 invalid.
 // A plain number is a brightness. JSON without a state means on.
 int YlxdRequestedState(const char* data) {
@@ -161,6 +181,7 @@ void YlxdNightLightPublish(void) {
 }
 
 // LampNightLight {"state":"ON","brightness":40} | {"state":"OFF"} | ON | OFF | 1..100
+// JSON may add "transition" in seconds.
 // ON selects the night LED (with brightness 1..100 if given) and powers the white group;
 // OFF switches it off and selects daylight again, so the main light starts as daylight.
 void CmndLampNightLight(void) {
@@ -170,6 +191,7 @@ void CmndLampNightLight(void) {
     const int brightness = data[0] == '{' ? YlxdJsonInt(data, "\"brightness\"") : atoi(data);
     if (on > 0) {
       YlxdSelectNight(1);
+      YlxdRequestTransition(data);
       if (brightness >= 1 && brightness <= 100) {
         light_controller.changeDimmer(brightness, kYlxdWhiteDimmer);
         Settings->lamp_night_dimmer = brightness;
@@ -177,10 +199,16 @@ void CmndLampNightLight(void) {
       }
       if (!YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_ON, SRC_LIGHT);
     } else if (!on && Settings->lamp_night) {
-      if (YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
+      bool fading = YlxdNightOff;
+      if (YlxdWhitePower()) {
+        YlxdRequestTransition(data);
+        fading = YlxdTransition > 0;
+        ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
+      }
       // Not a choice for the next switch-on: the schedule still decides then.
       YlxdPending = YlxdExplicit = false;
-      YlxdSwitchGroup(0, true);
+      if (fading) YlxdNightOff = true;  // Changing the group now would end the fade
+      else YlxdSwitchGroup(0, true);
     }
   }
   YlxdNightLightResponse();
@@ -226,6 +254,7 @@ void CmndLampDayLight(void) {
     const int kelvin = YlxdJsonInt(data, "\"color_temp\"");
     if (on > 0) {
       YlxdSelectNight(0);
+      YlxdRequestTransition(data);
       if (brightness >= 1 && brightness <= 100) {
         light_controller.changeDimmer(brightness, kYlxdWhiteDimmer);
         Settings->lamp_day_dimmer = brightness;
@@ -234,10 +263,32 @@ void CmndLampDayLight(void) {
       Light.update = true;
       if (!YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_ON, SRC_LIGHT);
     } else if (!on && !Settings->lamp_night && YlxdWhitePower()) {
+      YlxdRequestTransition(data);
       ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
     }
   }
   YlxdDayLightResponse();
+}
+
+// Settings and diagnostics for Home Assistant, retained in stat/<topic>/LAMPSTATE on every change.
+struct { int32_t mode=-1, start=-1, end=-1; uint32_t silences=0; } YlxdStatePublished;
+void YlxdStateRefresh(void) { YlxdStatePublished.mode = -1; }
+void YlxdStatePublish(void) {
+  const int32_t mode = Settings->lamp_power_on_mode;
+  const int32_t start = Settings->lamp_night_start, end = Settings->lamp_night_end;
+  const uint32_t silences = mt7697::station_diagnostics().silences;
+  if (!MqttIsConnected() ||
+      (mode == YlxdStatePublished.mode && start == YlxdStatePublished.start &&
+       end == YlxdStatePublished.end && silences == YlxdStatePublished.silences)) return;
+  YlxdStatePublished.mode = mode;
+  YlxdStatePublished.start = start;
+  YlxdStatePublished.end = end;
+  YlxdStatePublished.silences = silences;
+  char topic[TOPSZ];
+  GetTopic_P(topic, STAT, TasmotaGlobal.mqtt_topic, PSTR("LAMPSTATE"));
+  Response_P(PSTR("{\"PowerOnMode\":%d,\"NightStart\":\"%02d:%02d\",\"NightEnd\":\"%02d:%02d\",\"Silences\":%u}"),
+             int(mode), int(start / 60), int(start % 60), int(end / 60), int(end % 60), unsigned(silences));
+  MqttPublish(topic, true);
 }
 
 void CmndLampNight(void) {
@@ -358,7 +409,8 @@ bool Xlgt12(uint32_t function) {
       Settings->light_correction=0;
       Settings->lamp_night = Settings->lamp_night == 1;
       if (Settings->lamp_power_on_mode > 4) Settings->lamp_power_on_mode = 0;
-      YlxdPending = YlxdExplicit = YlxdWasOn = false;
+      YlxdPending = YlxdExplicit = YlxdWasOn = YlxdNightOff = false;
+      YlxdTransition = -1;
       YlxdFirstFrame = true;
       YlxdRequest = YlxdRequests{};
       // After a power cut (wall switch, relay) start as daylight (LampPowerOnMode 0) or the
@@ -391,6 +443,7 @@ bool Xlgt12(uint32_t function) {
       return true;
     case FUNC_SET_CHANNELS: {
       const bool power=YlxdWhitePower();
+      if (power && YlxdNightOff) YlxdSwitchGroup(0,false);  // on again before the fade ended
       if (!power) YlxdPending=false;
       else if (YlxdScheduled() && !YlxdWasOn && !YlxdFirstFrame && !YlxdExplicit)
         YlxdSwitchGroup(YlxdScheduledNight(),false);
@@ -404,9 +457,11 @@ bool Xlgt12(uint32_t function) {
       }
       const unsigned kelvin=YlxdKelvin(light_state.getCT());
       const auto target=ylxd01yl::target(kelvin,power ? dimmer : 0,Settings->lamp_night);
-      const uint32_t duration=(LightGetFadeSetting() && !TasmotaGlobal.skip_light_fade &&
-          Light.fade_initialized && Settings->light_scheme == LS_POWER) ?
-          LightGetSpeedSetting()*500u : 0;
+      const uint32_t requested=YlxdTransition>=0 ? uint32_t(YlxdTransition) :
+          LightGetFadeSetting() ? LightGetSpeedSetting()*500u : 0;
+      const uint32_t duration=(!TasmotaGlobal.skip_light_fade &&
+          Light.fade_initialized && Settings->light_scheme == LS_POWER) ? requested : 0;
+      YlxdTransition=-1;
       const uint32_t now=millis();
       if (!ylxd01yl::equal(YlxdRequest.white,target) ||
           YlxdRequest.white_brightness!=(power?dimmer:0) || YlxdRequest.night!=Settings->lamp_night) {
@@ -445,8 +500,10 @@ bool Xlgt12(uint32_t function) {
       Light.fade_running=Light.fade_running || YlxdAmbientFade.active();
 #endif
       if (changed) YlxdApply();
+      if (YlxdNightOff && YlxdTransition<0 && !YlxdFade.active()) YlxdSwitchGroup(0,true);
       YlxdNightLightPublish();
       YlxdDayLightPublish();
+      YlxdStatePublish();
       return true;
     }
     case FUNC_COMMAND:
@@ -467,6 +524,7 @@ bool Xlgt12(uint32_t function) {
     }
     case FUNC_ABOUT_TO_RESTART:
       YlxdPending=false;
+      if (YlxdNightOff) YlxdSwitchGroup(0,false);
       YlxdFade.off();
       YlxdRequest = YlxdRequests{};
 #ifdef MT7697_LAMP_CEILING4
