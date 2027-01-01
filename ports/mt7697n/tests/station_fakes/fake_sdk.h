@@ -20,7 +20,7 @@ ip_addr_t dns_getserver(uint8_t numdns);
 #define IP4_ADDR_ANY (&zero_ip)
 #define ip4_addr_isany_val(ip) ((ip).addr == 0)
 struct dhcp { unsigned state, tries; };
-struct netif { ip_addr_t ip_addr; bool link, up, lease; struct dhcp* dhcp; };
+struct netif { ip_addr_t ip_addr, gw; bool link, up, lease; struct dhcp* dhcp; };
 typedef int sys_sem_t;
 void init_global_connsys();
 bool wifi_ready();
@@ -46,6 +46,7 @@ void netif_set_default(netif*);
 void netif_set_addr(netif*,const ip_addr_t*,const ip_addr_t*,const ip_addr_t*);
 int netif_is_link_up(netif*);
 int dhcp_start(netif*);
+int etharp_request(netif*,const ip_addr_t*);
 void dhcp_stop(netif*);
 int dhcp_supplied_address(netif*);
 int sys_sem_new(sys_sem_t*,int);

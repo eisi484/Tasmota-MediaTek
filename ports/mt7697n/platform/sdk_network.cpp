@@ -3,6 +3,7 @@
 #include "wifi_startup.h"
 #include "system.h"
 #include "watchdog.h"
+#include "silence_watch.h"
 #ifdef MT7697_NETWORK_TRACE
 #include "rx_trace.h"
 #endif
@@ -18,6 +19,7 @@ extern "C" {
 #include <lwip/tcpip.h>
 #include <lwip/sys.h>
 #include <lwip/dns.h>
+#include <netif/etharp.h>
 }
 
 namespace mt7697 {
@@ -26,11 +28,14 @@ SdkNetworkDriver station_driver;
 Network station_network(station_driver);
 bool started = false;
 bool ip_ready_notified = false;
+std::atomic<uint32_t> frames_received{0};
+SilenceWatch silence;
+bool silent = false;
 // Owned by the TCP/IP task, independently of the SDK's netif link flag.
 bool dhcp_running = false;
 // Main-task requests are serialized through the TCP/IP mailbox. No Arduino
 // station callbacks are registered: their AP/STA event handling is ambiguous.
-struct Request { bool link; bool reset; bool online; bool ok; sys_sem_t done;
+struct Request { bool link; bool reset; bool online; bool ok; bool probe; sys_sem_t done;
 #ifdef MT7697_NETWORK_TRACE
   unsigned dhcp_state; unsigned dhcp_tries;
 #endif
@@ -65,12 +70,15 @@ void update_interface(void* argument) {
     // The directly connected AP subnet retains its route; external traffic
     // uses the station only after DHCP establishes its gateway.
     if (request.online) netif_set_default(sta);
+    // Without a gateway there is nobody who must answer.
+    request.probe = request.probe && request.online && !ip4_addr_isany_val(sta->gw);
+    if (request.probe) etharp_request(sta, &sta->gw);
   }
   sys_sem_signal(&request.done);
 }
-bool interface_request(bool link, bool reset, bool* online = nullptr) {
+bool interface_request(bool link, bool reset, bool* online = nullptr, bool* probe = nullptr) {
   Request request{};
-  request.link=link;request.reset=reset;
+  request.link=link;request.reset=reset;request.probe=probe && *probe;
   if (sys_sem_new(&request.done, 0) != ERR_OK) return false;
   if (tcpip_callback(update_interface, &request) != ERR_OK) {
     sys_sem_free(&request.done);
@@ -100,6 +108,7 @@ bool interface_request(bool link, bool reset, bool* online = nullptr) {
   }
 #endif
   if (online) *online = request.online;
+  if (probe) *probe = request.probe;
   return request.ok;
 }
 }
@@ -190,6 +199,7 @@ bool station_recover(RecoveryStep step, const char* ssid, const char* password) 
   started = true;
   return diagnostics.reload_result >= 0;
 }
+void station_frame_received() { frames_received.fetch_add(1); }
 void station_failure_event(uint32_t code) {
   diagnostics.failure_code.store(code);
   diagnostics.failures.fetch_add(1);
@@ -212,8 +222,11 @@ bool station_online() {
   const bool connected = wifi_connection_get_link_status(&link) >= 0 &&
       link == WIFI_STATUS_LINK_CONNECTED;
   bool online = false;
-  if (!interface_request(connected, false, &online) || !online) {
+  const uint32_t now = millis();
+  bool probe = ip_ready_notified && silence.poll(now, frames_received.load());
+  if (!interface_request(connected, false, &online, &probe) || !online) {
     ip_ready_notified = false;
+    silent = false;
     return false;
   }
   if (!ip_ready_notified) {
@@ -223,8 +236,15 @@ bool station_online() {
 #endif
     if (result < 0) return false;
     ip_ready_notified = true;
+    silence.reset(now, frames_received.load());
   }
-  return true;
+  if (probe) silence.probed(now);
+  // Offline for the caller, whose recovery then asks the radio and escalates. The
+  // interface stays up: one received frame ends the silence.
+  const bool was_silent = silent;
+  silent = silence.silent(now);
+  if (silent && !was_silent) ++diagnostics.silences;
+  return !silent;
 }
 bool station_responsive() {
   uint8_t mode = 0;
