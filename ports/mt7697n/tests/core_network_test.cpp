@@ -50,6 +50,8 @@ Network native_network(driver);
 Network& station() { return native_network; }
 StationDiagnostics station_counters;
 const StationDiagnostics& station_diagnostics() { return station_counters; }
+StaticIp static_used;
+void station_set_static_ip(const StaticIp& config) { static_used = config; }
 }
 
 bool manager_active=false;
@@ -88,10 +90,10 @@ int main() {
   assert(driver.starts == 0);
   assert(manager_active && manager_starts==1 && WifiState()==WIFI_MANAGER);
   configured = true;
-  Settings->ipv4_address[0] = 1;
+  Settings->sta_active = MAX_SSIDS;
   WifiConnect();
   assert(driver.starts == 0 && errors == 1);
-  Settings->ipv4_address[0] = 0;
+  Settings->sta_active = 0;
   bssid_set = true;
   WifiConnect();
   assert(driver.starts == 0 && errors == 2);
@@ -248,5 +250,27 @@ int main() {
   assert(mt7697::station().state() == mt7697::NetworkState::Fault);
   assert(WifiState() == -1);
   assert(WifiGetRssiAsQuality(-101) == 0 && WifiGetRssiAsQuality(-75) == 50);
+  // A static address is passed on and never overwritten; an invalid one is reported.
+  driver.stops_ok = true;
+  driver.connected = false;
+  run(90);
+  const uint32_t fixed[5] = {0x3200A8C0, 0x0100A8C0, 0x00FFFFFF, 0x0100A8C0, 0};
+  for (unsigned i = 0; i < 5; ++i) { Settings->ipv4_address[i] = fixed[i]; }
+  errors = 0;
+  starts = driver.starts;
+  Settings->flag4.network_wifi = true;
+  WifiConnect();
+  assert(driver.starts == starts + 1 && !errors);
+  assert(mt7697::static_used.ip == fixed[0] && mt7697::static_used.gateway == fixed[1] &&
+         mt7697::static_used.mask == fixed[2] && mt7697::static_used.dns1 == fixed[3] && !mt7697::static_used.dns2);
+  mt7697::station_counters.static_fallbacks = 1;
+  driver.connected = true;
+  WiFi.gateway = 0x0102A8C0;
+  run(2);
+  assert(WifiState() == WIFI_RESTART && errors == 1);  // Reported once
+  for (unsigned i = 0; i < 5; ++i) { assert(Settings->ipv4_address[i] == fixed[i]); }
+  Settings->ipv4_address[1] = 0;
+  WifiConnect();
+  assert(driver.starts == starts + 2 && errors == 2);
   puts("Core network tests passed: native lifecycle, Tasmota flags/events, downtime, DHCP lease mirror, outage policy, unsupported settings and stop failure.");
 }

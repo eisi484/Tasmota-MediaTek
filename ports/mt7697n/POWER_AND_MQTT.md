@@ -108,6 +108,22 @@ The LinkIt BSP `WiFiUDP::remotePort()` returns `sin_port` in network byte order.
 client converts it (`NativeUdpPortFromWire`) before checking for source port 123; before
 this fix every reply was discarded and the clock stayed at 1970.
 
+While the lamp does not know the time, a failed NTP request is repeated after 2, 5 and 15
+seconds, then once a minute, and at once after a reconnect. `LampPowerOnMode` 3 and 4 show the
+night light until then.
+
+## Static IP address
+
+Set `IPAddress2` (gateway), `IPAddress3` (subnet mask), `IPAddress4` and `IPAddress5` (DNS),
+then `IPAddress1` (the lamp), and restart. Reserve the address in the router. With DHCP the
+others already show the values of the current network. `IPAddress1 0.0.0.0` returns to DHCP.
+
+The lamp has no button to undo a wrong address, so it uses DHCP instead if the gateway is
+missing or outside the subnet, or if it does not answer within 30 seconds of joining the
+network. The settings stay unchanged, and the next association tries them again.
+`StaticFallbacks` in `WifiStatus` counts this. An address that another device already uses is
+not detected.
+
 ## Wi-Fi scans
 
 The Wi-Fi page and `WifiScan 1` scan only in the setup AP or while the lamp is offline. Over

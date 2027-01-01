@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../platform/static_ip.h"
 #include <cassert>
 #include <cstring>
 #include <string>
@@ -20,7 +21,10 @@ int starts=0;
 bool NativeWifiRegisterFailureHandler() {return registration;}
 bool WifiGetIP(IPAddress* address,bool exclude_ap) {assert(exclude_ap);address->value=has_ip?123:0;return has_ip;}
 namespace mt7697 {
+bool trial_dhcp=false;
+void station_set_static_ip(const StaticIp& config) {trial_dhcp=!config.ip;}
 bool station_start(const char* ssid,const char* pass) {
+  assert(trial_dhcp);
   ++starts;assert(strcmp(ssid,native_test_ssid)==0);assert(strcmp(pass,native_test_password)==0);
   has_ip=false;return configured;
 }

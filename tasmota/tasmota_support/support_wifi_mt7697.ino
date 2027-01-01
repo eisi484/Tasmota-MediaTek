@@ -70,8 +70,8 @@ void WifiConnect(void) {
   if (!Settings->flag4.network_wifi) { return; }
   NativeWifiOutage.connect_pending = mt7697::station().state() == mt7697::NetworkState::Fault;
   if (NativeWifiOutage.connect_pending) { return; }
-  if (Settings->sta_active >= MAX_SSIDS || Settings->ipv4_address[0] != 0) {
-    AddLog(LOG_LEVEL_ERROR, PSTR("WIF: Native station requires a valid SSID slot and DHCP"));
+  if (Settings->sta_active >= MAX_SSIDS) {
+    AddLog(LOG_LEVEL_ERROR, PSTR("WIF: Native station requires a valid SSID slot"));
     return;
   }
   const char* ssid = SettingsText(SET_STASSID1 + Settings->sta_active);
@@ -91,6 +91,12 @@ void WifiConnect(void) {
 #ifdef USE_WEBSERVER
   NativeWifiRegisterFailureHandler();
 #endif
+  const mt7697::StaticIp address{Settings->ipv4_address[0], Settings->ipv4_address[1],
+      Settings->ipv4_address[2], Settings->ipv4_address[3], Settings->ipv4_address[4]};
+  if (address.ip && !mt7697::static_ip_valid(address)) {
+    AddLog(LOG_LEVEL_ERROR, PSTR("WIF: Static IP address, gateway or subnet not valid, using DHCP"));
+  }
+  mt7697::station_set_static_ip(address);
   if (!mt7697::station().begin(ssid, password, millis())) {
     AddLog(LOG_LEVEL_ERROR, PSTR("WIF: Native station start failed (%u)"),
            static_cast<unsigned>(mt7697::station().error()));
@@ -212,8 +218,14 @@ void WifiCheckIp(void) {
     WifiConnect();
   }
   const bool online = mt7697::station().state() == mt7697::NetworkState::Online;
-  if (online && Wifi.status != WL_CONNECTED) {
+  static unsigned static_fallbacks = 0;
+  if (static_fallbacks != mt7697::station_diagnostics().static_fallbacks) {
+    static_fallbacks = mt7697::station_diagnostics().static_fallbacks;
+    AddLog(LOG_LEVEL_ERROR, PSTR("WIF: No answer from the gateway with the static IP address, using DHCP"));
+  }
+  if (online && Wifi.status != WL_CONNECTED && !Settings->ipv4_address[0]) {
     // Mirror the DHCP lease like the ESP core does, for Status 5 and the info page.
+    // A configured static address and its gateway stay as the user set them.
     Settings->ipv4_address[1] = (uint32_t)WiFi.gatewayIP();
     Settings->ipv4_address[2] = (uint32_t)WiFi.subnetMask();
     Settings->ipv4_address[3] = mt7697::station_dns_server(0);

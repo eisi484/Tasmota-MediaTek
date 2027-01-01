@@ -33,13 +33,54 @@ SilenceWatch silence;
 bool silent = false;
 // Owned by the TCP/IP task, independently of the SDK's netif link flag.
 bool dhcp_running = false;
+// Static address: confirmed once the gateway has answered from it.
+constexpr uint32_t kStaticLimitMs = 30000;
+bool static_running = false, static_confirmed = false, static_failed = false;
+uint32_t static_since = 0, static_asked = 0;
+StaticIp static_ip;  // Main task
+StationDiagnostics diagnostics;
 // Main-task requests are serialized through the TCP/IP mailbox. No Arduino
 // station callbacks are registered: their AP/STA event handling is ambiguous.
 struct Request { bool link; bool reset; bool online; bool ok; bool probe; sys_sem_t done;
+  StaticIp address; uint32_t now; bool fallback;
 #ifdef MT7697_NETWORK_TRACE
   unsigned dhcp_state; unsigned dhcp_tries;
 #endif
 };
+void update_static(netif* sta, Request& request) {
+  if (!static_running) {
+    if (dhcp_running) dhcp_stop(sta);
+    dhcp_running = false;
+    ip_addr_t ip{}, mask{}, gateway{}, dns1{}, dns2{};
+    ip.addr = request.address.ip;
+    mask.addr = request.address.mask;
+    gateway.addr = request.address.gateway;
+    dns1.addr = request.address.dns1;
+    dns2.addr = request.address.dns2;
+    netif_set_addr(sta, &ip, &mask, &gateway);
+    dns_setserver(0, &dns1);
+    dns_setserver(1, &dns2);
+    netif_set_up(sta);
+    netif_set_link_up(sta);
+    static_running = true;
+    static_confirmed = false;
+    static_since = static_asked = request.now;
+    etharp_request(sta, &sta->gw);
+  } else if (!static_confirmed) {
+    eth_addr* mac = nullptr;
+    const ip_addr_t* found = nullptr;
+    if (etharp_find_addr(sta, &sta->gw, &mac, &found) >= 0) {
+      static_confirmed = true;
+    } else if (request.now - static_since >= kStaticLimitMs) {
+      static_running = false;
+      static_failed = request.fallback = true;  // The next poll starts DHCP
+      netif_set_addr(sta, IP4_ADDR_ANY, IP4_ADDR_ANY, IP4_ADDR_ANY);
+    } else if (request.now - static_asked >= 1000) {
+      static_asked = request.now;
+      etharp_request(sta, &sta->gw);
+    }
+  }
+}
 void update_interface(void* argument) {
   auto& request = *static_cast<Request*>(argument);
   netif* sta = netif_find_by_type(NETIF_TYPE_STA);
@@ -47,9 +88,11 @@ void update_interface(void* argument) {
   if (sta) {
     if (request.reset || !request.link) {
       dhcp_stop(sta);
-      dhcp_running = false;
+      dhcp_running = static_running = static_failed = false;
       netif_set_link_down(sta);
       netif_set_addr(sta, IP4_ADDR_ANY, IP4_ADDR_ANY, IP4_ADDR_ANY);
+    } else if (request.address.ip && !static_failed) {
+      update_static(sta, request);
     } else if (!dhcp_running) {
       netif_set_up(sta);
       netif_set_link_up(sta);
@@ -66,9 +109,9 @@ void update_interface(void* argument) {
     request.dhcp_tries = sta->dhcp ? sta->dhcp->tries : 0;
 #endif
     request.online = request.link && !request.reset && request.ok &&
-        dhcp_supplied_address(sta) && !ip4_addr_isany_val(sta->ip_addr);
+        (static_running ? static_confirmed : bool(dhcp_supplied_address(sta))) && !ip4_addr_isany_val(sta->ip_addr);
     // The directly connected AP subnet retains its route; external traffic
-    // uses the station only after DHCP establishes its gateway.
+    // uses the station only once its gateway is known.
     if (request.online) netif_set_default(sta);
     // Without a gateway there is nobody who must answer.
     request.probe = request.probe && request.online && !ip4_addr_isany_val(sta->gw);
@@ -79,6 +122,7 @@ void update_interface(void* argument) {
 bool interface_request(bool link, bool reset, bool* online = nullptr, bool* probe = nullptr) {
   Request request{};
   request.link=link;request.reset=reset;request.probe=probe && *probe;
+  request.address=static_ip;request.now=millis();
   if (sys_sem_new(&request.done, 0) != ERR_OK) return false;
   if (tcpip_callback(update_interface, &request) != ERR_OK) {
     sys_sem_free(&request.done);
@@ -107,6 +151,7 @@ bool interface_request(bool link, bool reset, bool* online = nullptr, bool* prob
     }
   }
 #endif
+  if (request.fallback) ++diagnostics.static_fallbacks;
   if (online) *online = request.online;
   if (probe) *probe = request.probe;
   return request.ok;
@@ -115,7 +160,6 @@ bool interface_request(bool link, bool reset, bool* online = nullptr, bool* prob
 Network& station() { return station_network; }
 
 namespace {
-StationDiagnostics diagnostics;
 // Without an association there is nothing to disconnect, and the radio may
 // reject the request. Only an association that remains is a failure; otherwise
 // every retry after a lost link would abort here.
@@ -157,6 +201,9 @@ void radio_begin() {
   if (limited) watchdog_restart_cancel();
   diagnostics.init_ms = millis() - begin;
 }
+void station_set_static_ip(const StaticIp& config) {
+  static_ip = static_ip_valid(config) ? config : StaticIp{};
+}
 bool station_start(const char* ssid, const char* password) {
   ++diagnostics.starts;
   const bool initialized = wifi_ready();
@@ -165,7 +212,8 @@ bool station_start(const char* ssid, const char* password) {
   radio_begin();
   // The Arduino BSP initializes this to STATIC. That makes the supplicant
   // release radio acquisition privilege before DHCP has received its offer.
-  // Keep the driver in DHCP mode and signal IP-ready only after a bound lease.
+  // Keep the driver in DHCP mode and signal IP-ready only after a bound lease
+  // or a confirmed static address.
   if (wifi_config_set_ip_mode(STA_IP_MODE_DHCP) < 0) return start_failed("ip-mode");
   uint8_t mode = WIFI_MODE_STA_ONLY;
   if (wifi_config_get_opmode(&mode) < 0) return start_failed("mode");

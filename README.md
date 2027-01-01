@@ -103,6 +103,7 @@ These work in addition to the normal Tasmota commands such as `Power`, `Dimmer` 
 | `LampNightStart`, `LampNightEnd` | `22:00`, `06:00` | Night light hours for `LampPowerOnMode 3` |
 | `LampStatus` | – | Brightness values and PWM diagnostics |
 | `WifiStatus` | – | Wi-Fi state and details of the last outage |
+| `IPAddress1` to `IPAddress5` | address | Static address, gateway, subnet mask, DNS 1 and 2; used after a restart. `IPAddress1 0.0.0.0` returns to DHCP |
 
 The HTTP API (`/cm?cmnd=...`) answers only requests with a matching `Referer` header,
 for example `Referer: http://192.0.2.20/`. The slash after the address is required.

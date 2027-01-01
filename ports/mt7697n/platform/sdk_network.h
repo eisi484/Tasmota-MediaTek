@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "network.h"
+#include "static_ip.h"
 #include <atomic>
 
 namespace mt7697 {
 // Initialize the radio. The BSP waits for it without a limit, and after a radio
 // failure the first restart can leave it unavailable; restart early once then.
 void radio_begin();
+// Address for the following starts; DHCP if it is not valid. If the gateway does not
+// answer there, DHCP is used until the next association: the lamp stays reachable.
+void station_set_static_ip(const StaticIp& config);
 bool station_start(const char* ssid, const char* password);
 bool station_stop();
 bool station_online();
@@ -23,6 +27,7 @@ struct StationDiagnostics {
   int disconnect_result = 0;         // Last negative disconnect result
   int reload_result = 0, radio_result = 0;  // Last recovery results
   unsigned silences = 0;             // Associated with a lease, but nothing was received
+  unsigned static_fallbacks = 0;     // Static address given up, DHCP used instead
   const char* failed_step = "none";  // Last failed start step
   std::atomic<unsigned> failures{0}, failure_code{0};
 };

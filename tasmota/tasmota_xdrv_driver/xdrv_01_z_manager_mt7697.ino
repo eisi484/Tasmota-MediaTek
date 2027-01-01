@@ -144,6 +144,7 @@ void NativeWifiTestBegin(const char* ssid,const char* password) {
 bool NativeWifiTestHasIP(IPAddress* address) {
   if (native_test_pending) {
     native_test_pending=false;
+    mt7697::station_set_static_ip({});  // The address may belong to another network
     native_test_accepted=mt7697::station_start(native_test_ssid,native_test_password);
     AddLog(LOG_LEVEL_INFO,PSTR("WIF: Station configuration result %d"),native_test_accepted);
     if (!native_test_accepted) Wifi.wifi_test_counter=1;

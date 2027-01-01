@@ -15,6 +15,8 @@ static uint8_t radio_mode=WIFI_MODE_STA_ONLY;
 static bool mode_query_error=false;
 static int driver_ip_mode=0,ready_calls=0,ready_result=0;
 static std::string sequence;
+static bool gateway_known=false;
+static uint32_t dns_set[2]={};
 static int operation(char code) { sequence+=code; return ++calls==fail_call ? -1 : 0; }
 namespace mt7697 { bool apply_setup_ap() {
   assert(radio_mode==WIFI_MODE_REPEATER);return operation('P')>=0;
@@ -41,7 +43,7 @@ int wifi_config_get_channel(uint8_t,uint8_t* channel) {*channel=1;return 0;}
 int wifi_config_get_rx_filter(uint32_t* filter) {*filter=0;return 0;}
 int wifi_connection_inform_ip_ready() {
   assert(!tcpip && driver_ip_mode==STA_IP_MODE_DHCP);
-  assert(iface.lease && iface.ip_addr.addr);
+  assert((iface.lease || gateway_known) && iface.ip_addr.addr);
   ++ready_calls;return ready_result;
 }
 int wifi_config_get_opmode(uint8_t* mode) {*mode=radio_mode;return mode_query_error?-1:0;}
@@ -66,10 +68,12 @@ void netif_set_link_down(netif* n) {assert(tcpip);n->link=false;}
 void netif_set_link_up(netif* n) {assert(tcpip);n->link=true;}
 void netif_set_up(netif* n) {assert(tcpip);n->up=true;}
 void netif_set_default(netif*) {assert(tcpip);}
-void netif_set_addr(netif* n,const ip_addr_t* ip,const ip_addr_t*,const ip_addr_t*) {assert(tcpip);n->ip_addr=*ip;}
+void netif_set_addr(netif* n,const ip_addr_t* ip,const ip_addr_t*,const ip_addr_t* gw) {assert(tcpip);n->ip_addr=*ip;if(gw->addr)n->gw=*gw;}
+void dns_setserver(uint8_t i,const ip_addr_t* server) {assert(tcpip);dns_set[i]=server->addr;}
 int netif_is_link_up(netif* n) {assert(tcpip);return n->link;}
 static int arp_calls=0,arp_error=0;
 int etharp_request(netif* n,const ip_addr_t* ip) {assert(tcpip && ip==&n->gw);++arp_calls;return arp_error;}
+signed char etharp_find_addr(netif* n,const ip_addr_t* ip,eth_addr**,const ip_addr_t**) {assert(tcpip && ip==&n->gw);return gateway_known?0:-1;}
 int dhcp_start(netif*) {assert(tcpip);++dhcp_calls;return dhcp_error;}
 void dhcp_stop(netif* n) {assert(tcpip);n->lease=false;}
 int dhcp_supplied_address(netif* n) {assert(tcpip);return n->lease;}
@@ -214,5 +218,45 @@ int main() {
   poll(29,true);poll(1,false);
   // Without a gateway nobody has to answer.
   station_frame_received();iface.gw.addr=0;arp_calls=0;poll(300,true);assert(arp_calls==0);
+  // Static address: online once the gateway has answered, without DHCP.
+  const StaticIp fixed{0x3200A8C0,0x0100A8C0,0x00FFFFFF,0x0100A8C0,0x08080808};
+  station_set_static_ip(fixed);
+  assert(station_start("router","password"));link_status=1;
+  const int leases=dhcp_calls;int ready=ready_calls;arp_calls=0;
+  poll(5,false);assert(iface.ip_addr.addr==fixed.ip && iface.gw.addr==fixed.gateway && iface.link && iface.up);
+  assert(arp_calls==5 && ready_calls==ready && dns_set[0]==fixed.dns1 && dns_set[1]==fixed.dns2);
+  gateway_known=true;poll(1,true);assert(ready_calls==ready+1 && dhcp_calls==leases);
+  // An expired ARP entry is not an outage; silence still is.
+  gateway_known=false;poll(59,true);poll(1,false);station_frame_received();poll(1,true);
+  // A lost link sets the address again and asks again.
+  link_status=0;poll(1,false);assert(!iface.ip_addr.addr && !iface.link);
+  link_status=1;poll(2,false);gateway_known=true;poll(1,true);assert(iface.ip_addr.addr==fixed.ip);
+  // Wrong network: DHCP takes over after 30 seconds and stays for this association.
+  gateway_known=false;link_status=0;poll(1,false);link_status=1;
+  poll(30,false);assert(dhcp_calls==leases && station_diagnostics().static_fallbacks==0);
+  poll(1,false);assert(station_diagnostics().static_fallbacks==1 && !iface.ip_addr.addr);
+  poll(1,false);assert(dhcp_calls==leases+1);
+  iface.ip_addr.addr=9;iface.lease=true;poll(40,true);
+  assert(dhcp_calls==leases+1 && station_diagnostics().static_fallbacks==1);
+  // The next association tries the static address again.
+  link_status=0;poll(1,false);link_status=1;poll(1,false);assert(iface.ip_addr.addr==fixed.ip && !iface.lease);
+  gateway_known=true;poll(1,true);
+  // An invalid or removed address means DHCP.
+  for (const StaticIp& none : {StaticIp{},StaticIp{0x3200A8C0,0x0101A8C0,0x00FFFFFF,0,0}}) {
+    const int before_dhcp=dhcp_calls;
+    station_set_static_ip(none);assert(station_start("router","password"));link_status=1;
+    poll(1,false);assert(dhcp_calls==before_dhcp+1 && !iface.ip_addr.addr);
+  }
+  const auto ip=[](unsigned a,unsigned b,unsigned c,unsigned d) {return uint32_t(a|b<<8|c<<16|d<<24);};
+  const uint32_t me=ip(192,168,0,50),gw=ip(192,168,0,1),net=ip(255,255,255,0);
+  assert(static_ip_valid({me,gw,net,0,0}) && static_ip_valid({me,gw,ip(255,255,0,0),gw,ip(8,8,8,8)}));
+  assert(static_ip_valid({ip(10,0,0,1),ip(10,0,0,2),ip(255,255,255,252),0,0}));
+  for (const StaticIp& bad : {StaticIp{0,gw,net,0,0},StaticIp{me,0,net,0,0},StaticIp{me,gw,0,0,0},
+       StaticIp{me,me,net,0,0},StaticIp{me,ip(192,168,1,1),net,0,0},StaticIp{me,gw,ip(255,0,255,0),0,0},
+       StaticIp{ip(192,168,0,255),gw,net,0,0},StaticIp{ip(192,168,0,0),gw,net,0,0},
+       StaticIp{me,ip(192,168,0,255),net,0,0},StaticIp{me,gw,0xFFFFFFFF,0,0},
+       StaticIp{ip(10,0,0,1),ip(10,0,0,0),ip(255,255,255,254),0,0},
+       StaticIp{ip(127,0,0,5),ip(127,0,0,1),net,0,0},StaticIp{ip(224,0,0,5),ip(224,0,0,1),net,0,0},
+       StaticIp{me,gw,net,ip(224,0,0,1),0},StaticIp{me,gw,net,0,ip(127,0,0,1)}}) assert(!static_ip_valid(bad));
   puts("SDK station: thread ownership, fresh leases, DNS servers, WPA2/AES, failure paths passed");
 }

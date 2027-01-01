@@ -108,7 +108,8 @@ int main() {
   }
   reset(); dns_ok = false;
   WifiPollNtp(); WifiPollNtp(); assert(dns_calls == 1);
-  now += 60000; dns_ok = true;
+  now += 1999; WifiPollNtp(); assert(dns_calls == 1);
+  now++; dns_ok = true;
   WifiPollNtp(); assert(NativeNtp.pending);
   Rtc.user_time_entry = true;
   WifiPollNtp(); assert(!NativeNtp.pending && !NativeNtp.udp.open);
@@ -119,7 +120,27 @@ int main() {
   now += 5000;
   reply(); WifiPollNtp(); // Expired replies cannot set time.
   assert(!syncs && !NativeNtp.pending && !NativeNtp.udp.open);
-  now += 59999; WifiPollNtp(); assert(NativeNtp.udp.sends == 1);
+  now += 1999; WifiPollNtp(); assert(NativeNtp.udp.sends == 1);
   now++; WifiPollNtp(); assert(NativeNtp.udp.sends == 2);
+  // Without a valid time retries are quick at first, then once a minute.
+  const auto next_try = [](uint32_t wait) {
+    const unsigned calls = dns_calls;
+    now += wait - 1; WifiPollNtp(); assert(dns_calls == calls);
+    now++; WifiPollNtp(); assert(dns_calls == calls + 1);
+  };
+  reset(); dns_ok = false; WifiPollNtp();
+  for (uint32_t wait : {2000, 5000, 15000, 60000, 60000}) next_try(wait);
+  Rtc.utc_time = 3600;  // the clock counts from zero; that is no valid time
+  TasmotaGlobal.global_state.network_down = true; WifiPollNtp();
+  TasmotaGlobal.global_state.network_down = false;
+  const unsigned before = dns_calls;
+  WifiPollNtp(); assert(dns_calls == before + 1);  // at once after a reconnect
+  next_try(2000);
+  // With a valid time a failure waits a minute, and a reconnect does not ask again.
+  dns_ok = true; now += 5000; WifiPollNtp(); reply(); WifiPollNtp();
+  assert(syncs == 1 && Rtc.utc_time == 1700000000UL);
+  TasmotaGlobal.global_state.network_down = true; WifiPollNtp();
+  TasmotaGlobal.global_state.network_down = false;
+  dns_ok = false; next_try(3600000); next_try(60000); next_try(60000);
   puts("Native NTP service tests passed");
 }

@@ -5,6 +5,8 @@
 #include <string.h>
 
 namespace mt7697 {
+// 2016-01-01. Before the first synchronization the clock counts up from zero.
+constexpr uint32_t kMinValidTime = 1451606400UL;
 inline uint32_t ntp_word(const uint8_t* p) {
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 |
          uint32_t(p[2]) << 8 | p[3];
@@ -25,7 +27,7 @@ inline bool ntp_decode(const uint8_t* packet, size_t size,
   // Unsigned subtraction unfolds the 2036 NTP rollover into the Unix era.
   // Tasmota's uint32_t clock ends in 2106; accept only its valid date range.
   const uint32_t unix_time = whole - 2208988800UL;
-  if (unix_time <= 1451606400UL) { return false; }
+  if (unix_time <= kMinValidTime) { return false; }
   seconds = unix_time;
   nanos = (uint64_t(fraction) * 1000000000ULL) >> 32;
   return true;
