@@ -2779,7 +2779,7 @@ void HandleWifiConfiguration(void) {
 
       if (n <= 0) {
 #ifdef TASMOTA_PLATFORM_MT7697N
-        if (NativeWebScanSkipped()) {
+        if (NativeScanBlocked()) {
           WSContentSend_P(PSTR("Connected. Networks are not scanned because that can interrupt the connection. Enter the network name manually.<br><br>"));
         } else if (n < 0) {
           AddLog(LOG_LEVEL_ERROR, PSTR("WIF: Web scan failed"));
@@ -2930,7 +2930,7 @@ void HandleWifiConfiguration(void) {
     }
 
 #ifdef TASMOTA_PLATFORM_MT7697N
-    if (!NativeWebScanSkipped())
+    if (!NativeScanBlocked())
 #endif
     WSContentSend_P(PSTR("<div><a href='/wi?scan='>%s</a></div><br>"),
       (limitScannedNetworks) ? PSTR(D_SHOW_MORE_WIFI_NETWORKS) : PSTR(D_SCAN_FOR_WIFI_NETWORKS));

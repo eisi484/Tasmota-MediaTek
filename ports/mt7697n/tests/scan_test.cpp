@@ -126,12 +126,16 @@ int main() {
     CmndWifiScan(); assert(response == "Scan cleanup failed; restart required");
     if (failure == 5) assert(NativeScan.attached && deinit_calls == 0);
   }
-  // The Wi-Fi page never scans over a working connection, but does in the setup AP or offline.
+  // Command and Wi-Fi page scan in the setup AP or offline, never over a working connection.
   for (bool down : {false, true}) for (bool manager : {false, true}) {
     reset(); start_calls = 0;
     TasmotaGlobal.global_state.wifi_down = down; manager_active = manager;
     const bool scans = down || manager;
-    assert(NativeWebScanSkipped() == !scans);
+    assert(NativeScanBlocked() == !scans);
+    CmndWifiScan();
+    assert(start_calls == (scans ? 1 : 0) && NativeScan.running == scans);
+    assert(response == (scans ? "Scanning" : "Not while connected"));
+    reset(); start_calls = 0;
     assert(NativeWebScan() == (scans ? 0 : -1));
     assert(start_calls == (scans ? 1 : 0) && !NativeScan.running);
   }

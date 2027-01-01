@@ -100,10 +100,10 @@ this fix every reply was discarded and the clock stayed at 1970.
 
 ## Wi-Fi scans
 
-The Wi-Fi page lists networks only in the setup AP or while the lamp is offline. Over a
-working connection it just shows the form: on a Ceiling 3 with a development build, a scan
-cut the connection twice and only removing power restored it. The cause is not known yet.
-`WifiScan 1` still scans on request; use it only when the lamp's power can be switched off.
+The Wi-Fi page and `WifiScan 1` scan only in the setup AP or while the lamp is offline. Over
+a working connection the page just shows the form and the command answers `Not while
+connected`: on a Ceiling 3 such a scan cut the connection in four of six attempts, and the
+lamp was back only after its power had been switched off and on. The cause is not known yet.
 
 ## Wi-Fi outages
 
