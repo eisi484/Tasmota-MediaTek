@@ -49,6 +49,7 @@ int dhcp_start(netif*);
 int etharp_request(netif*,const ip_addr_t*);
 struct eth_addr { uint8_t addr[6]; };
 signed char etharp_find_addr(netif*,const ip_addr_t*,struct eth_addr**,const ip_addr_t**);
+void etharp_cleanup_netif(netif*);
 void dns_setserver(uint8_t,const ip_addr_t*);
 void dhcp_stop(netif*);
 int dhcp_supplied_address(netif*);

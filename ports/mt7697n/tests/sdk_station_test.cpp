@@ -74,6 +74,7 @@ int netif_is_link_up(netif* n) {assert(tcpip);return n->link;}
 static int arp_calls=0,arp_error=0;
 int etharp_request(netif* n,const ip_addr_t* ip) {assert(tcpip && ip==&n->gw);++arp_calls;return arp_error;}
 signed char etharp_find_addr(netif* n,const ip_addr_t* ip,eth_addr**,const ip_addr_t**) {assert(tcpip && ip==&n->gw);return gateway_known?0:-1;}
+void etharp_cleanup_netif(netif*) {assert(tcpip);gateway_known=false;}
 int dhcp_start(netif*) {assert(tcpip);++dhcp_calls;return dhcp_error;}
 void dhcp_stop(netif* n) {assert(tcpip);n->lease=false;}
 int dhcp_supplied_address(netif* n) {assert(tcpip);return n->lease;}
@@ -241,6 +242,8 @@ int main() {
   // The next association tries the static address again.
   link_status=0;poll(1,false);link_status=1;poll(1,false);assert(iface.ip_addr.addr==fixed.ip && !iface.lease);
   gateway_known=true;poll(1,true);
+  // An answer remembered from before the link was lost does not count.
+  link_status=0;poll(1,false);gateway_known=true;link_status=1;poll(5,false);gateway_known=true;poll(1,true);
   // An invalid or removed address means DHCP.
   for (const StaticIp& none : {StaticIp{},StaticIp{0x3200A8C0,0x0101A8C0,0x00FFFFFF,0,0}}) {
     const int before_dhcp=dhcp_calls;

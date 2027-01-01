@@ -65,6 +65,7 @@ void update_static(netif* sta, Request& request) {
     static_running = true;
     static_confirmed = false;
     static_since = static_asked = request.now;
+    etharp_cleanup_netif(sta);  // An answer from an earlier association proves nothing
     etharp_request(sta, &sta->gw);
   } else if (!static_confirmed) {
     eth_addr* mac = nullptr;

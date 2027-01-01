@@ -79,6 +79,7 @@ diagnostics, OTA activation and retained-SRAM startup checks. After building:
 .venv/Scripts/python.exe ports/mt7697n/tests/arm_runtime_test.py
 .venv/Scripts/python.exe ports/mt7697n/tests/package_elf_test.py
 .venv/Scripts/python.exe ports/mt7697n/tests/closed_connections_arm_test.py ports/mt7697n/build/tasmota-gcc13-sdk-runtime/tasmota.elf
+.venv/Scripts/python.exe ports/mt7697n/tests/static_ip_arm_test.py ports/mt7697n/build/tasmota-gcc13-sdk-runtime/tasmota.elf
 ```
 
 Unicorn checks ARM instructions with substituted peripheral boundaries. These
