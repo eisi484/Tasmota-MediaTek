@@ -6,6 +6,8 @@
 #include <cstdarg>
 #include <string>
 #define TASMOTA_PLATFORM_MT7697N
+#define USE_WEBSERVER
+using String = std::string;
 #define PSTR(x) x
 #define LOG_LEVEL_ERROR 1
 #define D_JSON_BUSY "Busy"
@@ -18,6 +20,10 @@ bool wifi_ready() { return ready; }
 struct { struct { bool network_wifi = true; } flag4; } settings;
 auto* Settings = &settings;
 struct { unsigned data_len = 1; } XdrvMailbox;
+struct { struct { bool wifi_down = true; } global_state; } TasmotaGlobal;
+bool manager_active = false;
+bool NativeWifiManagerActive() { return manager_active; }
+void delay(uint32_t ms);
 std::string response;
 void ResponseCmndChar(const char* text) { response = text; }
 void ResponseCmndFailed() { response = "Failed"; }
@@ -37,6 +43,8 @@ std::string EscapeJSONString(const char* text) { return text; }
 void AddLog(unsigned, const char*, ...) {}
 #include "../../../tasmota/tasmota_support/support_scan_mt7697.ino"
 static int fail_at = 0;
+static int start_calls = 0;
+void delay(uint32_t ms) { now += ms; if (now >= 500) NativeScanEvent(WIFI_EVENT_IOT_SCAN_COMPLETE, nullptr, 0); }
 static uint8_t operating_mode = WIFI_MODE_STA_ONLY;
 static int observed_scan_mode = -1;
 static int stop_calls = 0, deinit_calls = 0, unregister_calls = 0;
@@ -50,7 +58,7 @@ int32_t wifi_connection_scan_init(wifi_scan_list_item_t* data, uint32_t count) {
 }
 int32_t wifi_connection_scan_deinit() { ++deinit_calls; return fail_at == 4 ? -1 : 0; }
 int32_t wifi_connection_start_scan(uint8_t*, uint8_t, uint8_t*, uint8_t mode, uint8_t) {
-  observed_scan_mode = mode;
+  observed_scan_mode = mode; ++start_calls;
   // Model the SDK restriction rather than accepting every mode combination.
   if (mode != (operating_mode == WIFI_MODE_STA_ONLY ? 0 : 1)) return -1;
   return fail_at == 3 ? -1 : 0;
@@ -117,6 +125,15 @@ int main() {
     assert(NativeScan.fault && !NativeScan.valid);
     CmndWifiScan(); assert(response == "Scan cleanup failed; restart required");
     if (failure == 5) assert(NativeScan.attached && deinit_calls == 0);
+  }
+  // The Wi-Fi page never scans over a working connection, but does in the setup AP or offline.
+  for (bool down : {false, true}) for (bool manager : {false, true}) {
+    reset(); start_calls = 0;
+    TasmotaGlobal.global_state.wifi_down = down; manager_active = manager;
+    const bool scans = down || manager;
+    assert(NativeWebScanSkipped() == !scans);
+    assert(NativeWebScan() == (scans ? 0 : -1));
+    assert(start_calls == (scans ? 1 : 0) && !NativeScan.running);
   }
   puts("Scan tests passed: async lifecycle, fixed-length SSID, timeout wrap, failures and buffer ownership.");
 }
