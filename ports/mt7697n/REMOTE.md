@@ -50,6 +50,7 @@ On, off, toggle, brightness +/−, CT, moon, maximum/minimum brightness and
 long moon are mapped into the existing Tasmota light commands. Brightness uses
 the configured `DimmerStep`; CT steps through 10% of the configured mired range
 and reverses at its endpoints. CT has no effect while nightlight is selected.
+On the Ceiling 4 all of them act on the main light, not on the ambient light.
 Long moon selects nightlight at 1% and turns it on. Ordinary moon selection
 preserves power and restores the selected group's brightness. Actions request
 a 500 ms fade without changing the saved fade/speed settings.

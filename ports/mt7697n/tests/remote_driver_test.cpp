@@ -29,11 +29,14 @@ void getCTRange(uint16_t* lo,uint16_t* hi) { *lo=154; *hi=370; }
 template<class... T> void AddLog(T...) {}
 template<class... T> void Response_P(T...) {}
 template<class... T> void ResponseAppend_P(T...) {}
-void ResponseCmndChar(const char*) {}
+std::string answer;
+void ResponseCmndChar(const char* s) { answer=s; }
 bool DecodeCommand(const char*,void(*const*)()) { return false; }
 std::vector<std::string> commands;
+bool dimmer_faded=false;
 void ExecuteCommand(char* s,int source) {
   assert(source==SRC_BUTTON); commands.push_back(s);
+  if (!strncmp(s,"Dimmer",6)) dimmer_faded=Light.fade_once_enabled && Light.speed_once_enabled;
   if (!strcmp(s,"LampNight 1")) Settings->lamp_night=true;
   if (!strcmp(s,"LampNight 0")) Settings->lamp_night=false;
 }
@@ -41,7 +44,7 @@ namespace mt7697 { namespace remote {
 bool has_paired() { return fake_paired; }
 bool start(uint32_t) { ++start_calls; fake_state=1; return true; }
 void poll(uint32_t) {}
-bool pair(uint32_t,unsigned s) { ++pair_calls; pair_seconds=s; return true; }
+bool pair(uint32_t,unsigned s) { ++pair_calls; pair_seconds=s; return fake_state==4; }
 bool forget(unsigned) { return false; }
 Status status(uint32_t) { Status s{}; s.state=fake_state; return s; }
 bool device(unsigned,uint16_t&,uint8_t[6]) { return false; }
@@ -52,10 +55,17 @@ bool action(uint32_t&) { return false; }
 #include "../../../tasmota/tasmota_xdrv_driver/xdrv_150_mt7697_remote.ino"
 #undef strlcpy
 
+#ifdef MT7697_LAMP_CEILING4
+#define P "Power2 "
+#define D "Dimmer2 "
+#else
+#define P "Power "
+#define D "Dimmer "
+#endif
 int main() {
-  const std::pair<uint32_t,const char*> cases[]={{0,"Power ON"},{1,"Power OFF"},
-    {7,"Power TOGGLE"},{3,"Dimmer +"},{5,"Dimmer -"},
-    {0x020003,"Dimmer 100"},{0x020005,"Dimmer 1"}};
+  const std::pair<uint32_t,const char*> cases[]={{0,P "ON"},{1,P "OFF"},
+    {7,P "TOGGLE"},{3,D "+"},{5,D "-"},
+    {0x020003,D "100"},{0x020005,D "1"}};
   for (auto c:cases) {
     commands.clear(); NativeRemoteAction(c.first);
     assert(commands.size()==1 && commands[0]==c.second);
@@ -66,8 +76,9 @@ int main() {
   assert(Settings->lamp_night && commands.back()=="LampNight 1");
   commands.clear(); NativeRemoteAction(2); assert(commands.empty());
   NativeRemoteAction(4); assert(!Settings->lamp_night);
-  commands.clear(); NativeRemoteAction(0x020004);
-  assert((commands==std::vector<std::string>{"LampNight 1","Dimmer 1","Power ON"}));
+  commands.clear(); Light={}; dimmer_faded=false; NativeRemoteAction(0x020004);
+  assert((commands==std::vector<std::string>{"LampNight 1",D "1",P "ON"}));
+  assert(dimmer_faded);  // It switches on a lamp that is off.
   Settings->lamp_night=false;
   light_state.ct=370; commands.clear(); NativeRemoteAction(2);
   assert(commands.back()=="CT 349");
@@ -85,6 +96,11 @@ int main() {
   fake_state=4; Xdrv150(FUNC_LOOP); Xdrv150(FUNC_LOOP);
   assert(pair_calls==1 && pair_seconds==60);
   XdrvMailbox.payload=0; CmndRemotePair(); assert(pair_calls==2 && !pair_seconds && start_calls==1);
+  // RemotePair 0 cancels a pairing that still waits for the receiver.
+  NativeRemoteStarted=false; XdrvMailbox.payload=60; CmndRemotePair(); assert(NativeRemotePendingPair==60);
+  XdrvMailbox.payload=0; CmndRemotePair(); assert(answer=="Done" && !NativeRemotePendingPair);
+  CmndRemotePair(); assert(answer!="Done");  // Nothing left to cancel.
+  start_calls=1;
   // A paired remote starts it automatically.
   NativeRemoteChecked=NativeRemoteStarted=false; fake_paired=true;
   Xdrv150(FUNC_LOOP); Xdrv150(FUNC_LOOP); assert(NativeRemoteStarted && start_calls==2);

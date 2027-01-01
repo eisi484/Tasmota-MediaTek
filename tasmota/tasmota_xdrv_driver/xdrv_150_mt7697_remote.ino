@@ -3,6 +3,15 @@
 #define XDRV_150 150
 #include <platform/native_remote.h>
 
+// The remote controls the white group. On the Ceiling 4 the first light is the ambient light.
+#ifdef MT7697_LAMP_CEILING4
+#define REMOTE_POWER "Power2"
+#define REMOTE_DIMMER "Dimmer2"
+#else
+#define REMOTE_POWER "Power"
+#define REMOTE_DIMMER "Dimmer"
+#endif
+
 bool NativeRemoteStarted=false;
 bool NativeRemoteChecked=false;
 unsigned NativeRemotePendingPair=0;
@@ -37,8 +46,9 @@ void CmndRemotePair(void) {
       ok=NativeRemoteStart();
       if (ok) NativeRemotePendingPair=XdrvMailbox.payload;
     } else {
+      const bool cancelled=NativeRemotePendingPair && !XdrvMailbox.payload;
       NativeRemotePendingPair=0;
-      ok=mt7697::remote::pair(millis(),XdrvMailbox.payload);
+      ok=mt7697::remote::pair(millis(),XdrvMailbox.payload) || cancelled;
     }
   }
   ResponseCmndChar(ok?"Done":"Use 0..120 seconds when scanning");
@@ -70,21 +80,27 @@ void NativeRemoteCommand(const char* command) {
   char text[40]; strlcpy(text,command,sizeof(text));
   ExecuteCommand(text,SRC_BUTTON);
 }
+// Stock handheld actions normally use 500 ms. Do not change saved fade settings.
+void NativeRemoteFade(void) {
+  Light.fade_once_enabled=true; Light.fade_once_value=true;
+  Light.speed_once_enabled=true; Light.speed_once_value=1;
+}
 void NativeRemoteAction(uint32_t code) {
   char command[40]={};
   switch (code) {
-    case 0: strcpy(command,"Power ON"); break;
-    case 1: strcpy(command,"Power OFF"); break;
-    case 7: strcpy(command,"Power TOGGLE"); break;
+    case 0: strcpy(command,REMOTE_POWER " ON"); break;
+    case 1: strcpy(command,REMOTE_POWER " OFF"); break;
+    case 7: strcpy(command,REMOTE_POWER " TOGGLE"); break;
     case 4: snprintf(command,sizeof(command),"LampNight %u",!Settings->lamp_night); break;
     case 0x020004:
       NativeRemoteCommand("LampNight 1");
-      NativeRemoteCommand("Dimmer 1");
-      strcpy(command,"Power ON"); break;
-    case 3: strcpy(command,"Dimmer +"); break;
-    case 5: strcpy(command,"Dimmer -"); break;
-    case 0x020003: strcpy(command,"Dimmer 100"); break;
-    case 0x020005: strcpy(command,"Dimmer 1"); break;
+      NativeRemoteFade();  // The dimmer already switches on a lamp that is off
+      NativeRemoteCommand(REMOTE_DIMMER " 1");
+      strcpy(command,REMOTE_POWER " ON"); break;
+    case 3: strcpy(command,REMOTE_DIMMER " +"); break;
+    case 5: strcpy(command,REMOTE_DIMMER " -"); break;
+    case 0x020003: strcpy(command,REMOTE_DIMMER " 100"); break;
+    case 0x020005: strcpy(command,REMOTE_DIMMER " 1"); break;
     case 2: case 8: case 9: {
       if (Settings->lamp_night) return;
       // Use Tasmota's CT range and 10% steps; bounce at the endpoints.
@@ -100,9 +116,7 @@ void NativeRemoteAction(uint32_t code) {
     }
     default: ++NativeRemoteUnsupported; return;
   }
-  // Stock handheld actions normally use 500 ms. Do not change saved fade settings.
-  Light.fade_once_enabled=true; Light.fade_once_value=true;
-  Light.speed_once_enabled=true; Light.speed_once_value=1;
+  NativeRemoteFade();
   NativeRemoteCommand(command);
 }
 bool Xdrv150(uint32_t function) {

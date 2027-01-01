@@ -26,8 +26,9 @@ for name in ("remote_protocol", "native_remote"):
         str(PORT/"tests"/(name+"_test.cpp")), str(PORT/"platform/remote_protocol.cpp"),
         str(PORT/"platform/remote_beacon.cpp"), *objects, "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-exe = out/"remote_driver.exe"
-subprocess.run([args.cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
-                "-I"+str(PORT), str(PORT/"tests/remote_driver_test.cpp"),
-                "-o", str(exe)], check=True)
-subprocess.run([str(exe)], check=True)
+for name, defines in (("remote_driver", []), ("remote_driver_ceiling4", ["-DMT7697_LAMP_CEILING4"])):
+    exe = out/(name+".exe")
+    subprocess.run([args.cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", *defines,
+                    "-I"+str(PORT), str(PORT/"tests/remote_driver_test.cpp"),
+                    "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
