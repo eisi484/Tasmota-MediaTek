@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../platform/native_webserver.h"
+#include "../platform/closed_connections.h"
 #include <cassert>
 #include <string>
 #include <algorithm>
 #include <cerrno>
+static unsigned closed,released;
+void mt7697::release_closed_connections() {++released;assert(released==closed);}
 extern "C" {
 #include <lwip/sockets.h>
 }
@@ -35,6 +38,7 @@ int lwip_close(int fd) {
   if(fd==2 && close_failures) {--close_failures;errno=ENOMEM;return -1;}
   if(fd>=2)open_fd[fd]=false;
   connected=open_fd[incoming_fd];
+  if(fd!=1) ++closed;
   return 0;
 }
 uint16_t lwip_htons(uint16_t n) {return (n>>8)|(n<<8);}
@@ -249,5 +253,6 @@ int main() {
   request("GET / HTTP/1.1\r\n\r\n");
   assert(now-preconnect_start<20 && open_fd[2] && !open_fd[3]);
   server.close();
+  assert(closed>10 && released==closed);  // after every successful close
   puts("Native webserver: fragmented forms, chunked output, authentication, framing rejection, timeouts and recovery passed.");
 }

@@ -196,6 +196,12 @@ if __name__ == "__main__":
         *c_objects, "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
 
+    executable = output / "closed-connections.exe"
+    subprocess.run([options.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    "-I" + str(HERE / "closed_fakes"), str(HERE / "closed_connections_test.cpp"),
+                    str(PORT / "platform/closed_connections.cpp"), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)
+
     executable = output / "dns.exe"
     subprocess.run([
         options.cxx, "-std=c++17", "-Wall", "-Wextra",

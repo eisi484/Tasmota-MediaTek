@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "native_webserver.h"
+#include "closed_connections.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,7 @@ void NativeWebClient::release() {
     // retry on a later main-loop pass rather than leaking it.
     return;
   }
+  if (socket_>=0) mt7697::release_closed_connections();
   socket_=-1;finishing_=closing_=failed_=keep_alive_=reusable_=false;failure_offset_=0;
 }
 void NativeWebClient::pump() {
