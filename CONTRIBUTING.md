@@ -1,8 +1,7 @@
 # Contributing to Tasmota-MediaTek
 
-This fork focuses on the native MT7697N platform and the YLXD01YL light driver.
-Use this repository's default branch for pull requests; the local development
-branch is currently named `mt7697n-ylxd01yl`. Keep upstream Tasmota history and
+This fork focuses on the native MT7697N platform and the light driver for the
+YLXD01YL, Ceiling 3 and Ceiling 4. Base pull requests on `main`. Keep upstream Tasmota history and
 license notices intact. The upstream contribution policy is retained separately
 in [CONTRIBUTING.upstream.md](CONTRIBUTING.upstream.md).
 

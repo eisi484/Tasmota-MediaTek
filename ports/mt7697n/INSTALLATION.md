@@ -32,7 +32,9 @@ uses the momentary START input held at power-on; normal boot leaves it
 unpressed. Serial recovery is not exposed by a software command. Never attach a
 non-isolated serial setup to live mains.
 
-### Ceiling 3 and Ceiling 4: conversion over Wi-Fi
+<a id="ceiling-3-and-ceiling-4-conversion-over-wi-fi"></a>
+
+### Conversion over Wi-Fi
 
 The external project
 [yeelight-mt7697-tasmota-migration](https://github.com/eisi484/yeelight-mt7697-tasmota-migration)
@@ -40,13 +42,15 @@ converts these lamps without opening them, using no UART or flash programmer:
 
 | Model ID | Required stock version |
 | --- | --- |
+| `yeelink.light.ceiling1` (YLXD01YL) | 2.0.6_0193 |
 | `yeelink.light.ceiling3` | 2.0.2_0048 |
 | `yeelink.light.ceiling4` | 2.0.2_0056 |
 
-It installs a modified stock OTA once through the Xiaomi cloud, reads the full
-flash twice as a backup, and then has the stock bootloader copy the layout above
-into place. It has been used on one lamp of each model. **It does not support the
-YLXD01YL** and refuses other models and stock versions.
+On the Ceiling 3 and 4 it installs a modified stock OTA once through the Xiaomi
+cloud, reads the full flash twice as a backup, and then has the stock bootloader
+copy the layout above into place. The YLXD01YL is converted in one step, **without
+a flash backup**. It has been used on two YLXD01YL (by a contributor) and on one
+Ceiling 3 and one Ceiling 4. Other models and stock versions are refused.
 
 The last step replaces the bootloader. A power cut during roughly half a second
 at its end leaves a lamp that needs serial or flash-programmer recovery, and
