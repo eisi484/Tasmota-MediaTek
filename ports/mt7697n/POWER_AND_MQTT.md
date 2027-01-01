@@ -98,6 +98,13 @@ The LinkIt BSP `WiFiUDP::remotePort()` returns `sin_port` in network byte order.
 client converts it (`NativeUdpPortFromWire`) before checking for source port 123; before
 this fix every reply was discarded and the clock stayed at 1970.
 
+## Wi-Fi scans
+
+The Wi-Fi page lists networks only in the setup AP or while the lamp is offline. Over a
+working connection it just shows the form: on a Ceiling 3 with a development build, a scan
+cut the connection twice and only removing power restored it. The cause is not known yet.
+`WifiScan 1` still scans on request; use it only when the lamp's power can be switched off.
+
 ## Wi-Fi outages
 
 The light stays as it is during an outage; a restart switches it off for about a second.

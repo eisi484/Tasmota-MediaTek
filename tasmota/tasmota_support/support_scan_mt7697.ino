@@ -138,8 +138,15 @@ void CmndWifiScan(void) {
 #ifdef USE_WEBSERVER
 uint8_t native_web_scan_indices[16];
 unsigned native_web_scan_count=0;
+// A full scan leaves the channel of the connected network. It was seen to cut a lamp off until
+// its power was removed, so opening the Wi-Fi page scans only without a connection, as in the
+// setup AP. WifiScan 1 still scans on request.
+bool NativeWebScanSkipped() {
+  return !NativeWifiManagerActive() && !TasmotaGlobal.global_state.wifi_down;
+}
 int NativeWebScan() {
   native_web_scan_count=0;
+  if (NativeWebScanSkipped()) return -1;
   if (!NativeScan.running && !NativeScanStart()) return -1;
   while (NativeScan.running) { NativeScanPoll(); delay(10); }
   unsigned& count=native_web_scan_count;
