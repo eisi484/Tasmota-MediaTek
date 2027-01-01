@@ -25,11 +25,12 @@ Other lamps and other MediaTek boards are not supported.
 - **Night light** as a separate dimmable light.
 - **Ambient light** of the Ceiling 4 as its own RGB light.
 - **Home Assistant** discovery.
-- **Behaviour after a power cut**: start as main light, last used light or night light.
+- **Behaviour after a power cut**: start as main light, last used light, night light
+  or by [time of day](ports/mt7697n/LAMP.md).
 - **Wi-Fi recovery** in steps, with a watchdog and a restart as the last resort.
 - Web interface, MQTT, NTP time and firmware updates over the local network.
 - BLE handheld remote: one remote paired by DOCaCola on the YLXD01YL, not tested on
-  the Ceiling 3 and 4.
+  the Ceiling 3 and 4. Bluetooth stays off until a remote is paired.
 
 ## Getting started
 
@@ -91,7 +92,8 @@ These work in addition to the normal Tasmota commands such as `Power`, `Dimmer` 
 | `LampNight` | `0`, `1` | Select main light or night light |
 | `LampDayLight` | `ON`, `OFF`, `0..100`, JSON | Main light as its own light |
 | `LampNightLight` | `ON`, `OFF`, `0..100`, JSON | Night light as its own light |
-| `LampPowerOnMode` | `0`, `1`, `2` | After a power cut: main light, last used, night light |
+| `LampPowerOnMode` | `0` to `4` | After a power cut: main light, last used, night light, by time (3), by season (4) |
+| `LampNightStart`, `LampNightEnd` | `22:00`, `06:00` | Night light hours for `LampPowerOnMode 3` |
 | `LampStatus` | – | Brightness values and PWM diagnostics |
 | `WifiStatus` | – | Wi-Fi state and details of the last outage |
 

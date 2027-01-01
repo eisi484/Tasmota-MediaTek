@@ -723,8 +723,11 @@ typedef struct {
   uint8_t       lamp_night;                // 405: 0 daylight, 1 night
   uint8_t       lamp_day_dimmer;           // 406: separate daylight brightness
   uint8_t       lamp_night_dimmer;         // 407: separate night brightness
-  uint8_t       lamp_power_on_mode;        // 408: after power on 0 daylight, 1 last group, 2 night
-  uint8_t       reserved_mt7697_409[72];    // 409
+  uint8_t       lamp_power_on_mode;        // 408: after power on 0 daylight, 1 last group, 2 night, 3/4 schedule
+  uint8_t       reserved_mt7697_409;       // 409
+  uint16_t      lamp_night_start;          // 40A: schedule, local minutes since midnight
+  uint16_t      lamp_night_end;            // 40C
+  uint8_t       reserved_mt7697_40E[67];   // 40E
   char          serial_delimiter;          // 451
   uint8_t       seriallog_level;           // 452
   uint8_t       sleep;                     // 453

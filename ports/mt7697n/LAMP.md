@@ -21,7 +21,14 @@ calibrated PWM targets and ordinary setting-transition algorithm.
   `stat/<topic>/DAYLIGHT`; discovery announces it as a CCT light (2700–6500 K).
 - `LampPowerOnMode 0` (default, schema 4) starts the white group as daylight
   after a power cut, for example from a wall switch or relay; `1` keeps the
-  group used last; `2` starts as the night LED. Software restarts and OTA always keep the last group.
+  group used last; `2` starts as the night LED.
+  `3` starts as the night LED between `LampNightStart` (default 22:00) and
+  `LampNightEnd` (06:00), otherwise as daylight. `4` does the same with fixed
+  times: 20:00 to 07:00, and 22:00 to 07:00 in daylight saving time (needs
+  `Timezone 99`). Modes 3 and 4 also decide when the white group is switched on
+  without naming a group. They do not change a light that is already on. After a
+  power cut the time is unknown until NTP answers; the lamp shows the night LED
+  until then and changes to daylight if it is day. Selecting a group by hand wins. Software restarts and OTA always keep the last group.
 - `Fade 0` applies targets immediately. `Fade 1` uses calibrated duty-space
   transitions. `Speed` sets duration to speed * 500 ms; scheduler interval 10 ms.
   New settings replace the current transition from its last emitted PWM duty.

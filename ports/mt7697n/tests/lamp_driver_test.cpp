@@ -14,7 +14,13 @@
 enum {FUNC_LOOP,FUNC_MODULE_INIT,FUNC_PRE_INIT,FUNC_SET_CHANNELS,FUNC_COMMAND,
       FUNC_WEB_ADD_MAIN_BUTTON,FUNC_WEB_GET_ARG,FUNC_ABOUT_TO_RESTART};
 enum {LOG_LEVEL_INFO,LOG_LEVEL_ERROR,LT_CW=10,LT_RGBWC=13,P_RGB_REMAP=0,LS_POWER=0};
+struct {bool valid=false; unsigned hour=0,minute=0;} RtcTime;
+struct {uint32_t utc_time=0;} Rtc;
+uint32_t test_offset=3600;
+uint32_t RtcTimeZoneOffset(uint32_t) {return test_offset;}
 struct Config {
+  int timezone=99, toffset[2]={60,120};
+  uint16_t lamp_night_start=9,lamp_night_end=10;  // stale reserved bytes
   uint8_t lamp_config_version=0,lamp_night=0,light_dimmer=100,poweronstate=3;
   uint8_t light_correction=1,light_fade=0,lamp_day_dimmer=0,lamp_night_dimmer=0,light_scheme=0;
   uint8_t lamp_power_on_mode=7;  // stale reserved byte: migration must reset it
@@ -136,7 +142,7 @@ int main() {
   assert(TasmotaGlobal.light_type==LT_CW && YlxdReady);
   assert(!Settings->power && !Settings->poweronstate && Settings->light_dimmer==10);
 #endif
-  assert(Settings->lamp_config_version==4 && !Settings->light_correction);
+  assert(Settings->lamp_config_version==5 && !Settings->light_correction);
   assert(!Settings->lamp_power_on_mode);
   assert(Settings->lamp_day_dimmer==10 && Settings->lamp_night_dimmer==5);
   assert(Xlgt12(FUNC_PRE_INIT) && ct_min==153 && ct_max==370);
@@ -309,7 +315,7 @@ int main() {
   {
     // LampPowerOnMode: daylight after a power cut unless the last group is wanted.
     XdrvMailbox.data_len=0;CmndLampPowerOnMode();assert(response=="{\"LampPowerOnMode\":0}");
-    XdrvMailbox.data_len=1;XdrvMailbox.payload=3;CmndLampPowerOnMode();
+    XdrvMailbox.data_len=1;XdrvMailbox.payload=5;CmndLampPowerOnMode();
     assert(!Settings->lamp_power_on_mode);                            // out of range: unchanged
     auto boot=[&](uint32_t reason){
       reset_reason=reason;Xlgt12(FUNC_MODULE_INIT);Xlgt12(FUNC_PRE_INIT);
@@ -331,6 +337,65 @@ int main() {
     boot(REASON_DEFAULT_RST);                                         // mode 2: night LED
     assert(Settings->lamp_night==1 && YlxdWhiteDimmer()==night_dimmer);
     assert(Settings->lamp_day_dimmer==day_dimmer);
+    assert(Settings->lamp_night_start==1320 && Settings->lamp_night_end==360);
+    for (unsigned m=0;m<1440;m++) {
+      assert(ylxd01yl::isNight(m,1320,360)==(m>=1320 || m<360));
+      assert(ylxd01yl::isNight(m,120,360)==(m>=120 && m<360));
+    }
+    auto set=[](void (*fn)(),const char* text) {
+      static char data[40];strcpy(data,text);XdrvMailbox.data=data;
+      XdrvMailbox.data_len=strlen(data);XdrvMailbox.payload=atoi(data);fn();XdrvMailbox.data=nullptr;
+    };
+    set(CmndLampNightStart,"21:45");assert(Settings->lamp_night_start==1305);
+    set(CmndLampNightEnd,"07:15");assert(Settings->lamp_night_end==435);
+    assert(response=="{\"LampNightEnd\":\"07:15\"}");
+    for (auto v:{"24:00","21:45","06:60","07:1","-1:00","11:22x",""}) {
+      set(CmndLampNightEnd,v);assert(Settings->lamp_night_end==435);
+    }
+    set(CmndLampPowerOnMode,"4");assert(Settings->lamp_power_on_mode==4);
+    for (unsigned offset:{7200u,3600u}) {
+      test_offset=offset;
+      for (unsigned m=0;m<1440;m++) {
+        RtcTime={true,m/60,m%60};
+        assert(YlxdScheduledNight()==(m<420 || m>=(offset==7200 ? 1320u : 1200u)));
+      }
+    }
+    set(CmndLampPowerOnMode,"3");
+    auto frame=[](){Xlgt12(FUNC_SET_CHANNELS);now+=600;Xlgt12(FUNC_LOOP);};
+    auto power=[&](unsigned p){Light.power=p;frame();};
+    // Power cut without a valid time: night LED, then the schedule decides once.
+    RtcTime.valid=false;Light.power=kAllOn;boot(REASON_DEFAULT_RST);frame();
+    assert(Settings->lamp_night && duties[31] && !duties[32] && !duties[33]);
+    RtcTime={true,11,0};Xlgt12(FUNC_LOOP);frame();
+    assert(!Settings->lamp_night && !duties[31] && (duties[32]|duties[33]));
+    RtcTime={true,23,0};frame();assert(!Settings->lamp_night);        // never changes a light that is on
+    power(0);power(kAllOn);assert(Settings->lamp_night);              // switched on at night
+    RtcTime={true,11,0};power(0);power(kAllOn);assert(!Settings->lamp_night);
+    // A named group wins over the schedule, also while the time is still unknown.
+    power(0);set(CmndLampNightLight,"ON");frame();assert(Settings->lamp_night);
+    RtcTime={true,23,0};power(0);set(CmndLampDayLight,"ON");frame();assert(!Settings->lamp_night);
+    RtcTime.valid=false;boot(REASON_DEFAULT_RST);frame();set(CmndLampNight,"1");
+    RtcTime={true,11,0};Xlgt12(FUNC_LOOP);frame();assert(Settings->lamp_night);
+    // Switching the night light off names no group for the next switch-on.
+    RtcTime={true,23,0};set(CmndLampNightLight,"OFF");frame();assert(!Light.power || !(Light.power&kWhite));
+    power(kAllOn);assert(Settings->lamp_night);
+    // Switched off while the time is unknown: stays off, no late decision.
+    RtcTime.valid=false;boot(REASON_DEFAULT_RST);frame();power(0);
+    RtcTime={true,11,0};Xlgt12(FUNC_LOOP);assert(!Light.power && !duties[31] && !duties[32] && !duties[33]);
+    // Software restarts and OTA keep the group.
+    RtcTime={true,23,0};Light.power=kAllOn;set(CmndLampDayLight,"ON");boot(REASON_SOFTWARE);frame();
+    assert(!Settings->lamp_night);
+    // The second FUNC_SET_CHANNELS after a group switch must not restart the fade.
+    power(0);Light.power=kAllOn;Xlgt12(FUNC_SET_CHANNELS);
+    assert(Settings->lamp_night && Light.fade_running);
+    now+=250;Xlgt12(FUNC_LOOP);Xlgt12(FUNC_SET_CHANNELS);
+    now+=260;Xlgt12(FUNC_LOOP);assert(!Light.fade_running && duties[31]);
+    // Other modes ignore the schedule.
+    for (const char* mode:{"0","1","2"}) {
+      set(CmndLampPowerOnMode,mode);set(CmndLampNight,"0");power(0);
+      YlxdExplicit=false;power(kAllOn);assert(!Settings->lamp_night);
+    }
+    XdrvMailbox.data_len=1;
     Settings->lamp_power_on_mode=9;boot(REASON_SOFTWARE);             // stale value: reset to 0
     assert(!Settings->lamp_power_on_mode);
     XdrvMailbox.payload=0;CmndLampPowerOnMode();CmndLampNight();

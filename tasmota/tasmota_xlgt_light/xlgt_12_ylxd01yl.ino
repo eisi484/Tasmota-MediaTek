@@ -2,6 +2,7 @@
 #if defined(USE_LIGHT) && defined(USE_YLXD01YL_LIGHT)
 #define XLGT_12 12
 #include "ylxd01yl_fade.h"
+#include "ylxd01yl_clock.h"
 #ifdef MT7697_LAMP_CEILING4
 #include "ylxd01yl_ambient.h"
 #endif
@@ -9,16 +10,21 @@
 ylxd01yl::Pwm YlxdPwm;
 bool YlxdReady = false;
 ylxd01yl::Fade YlxdFade;
+// Last requests. Repeated FUNC_SET_CHANNELS calls must not restart a running fade: a group
+// switch triggers a second one, and on the Ceiling 4 either light can trigger it.
+struct YlxdRequests {
+  ylxd01yl::Duties white{};
+  uint32_t white_brightness=0xffffffff;
+  uint8_t night=0xff;
+#ifdef MT7697_LAMP_CEILING4
+  ylxd01yl::Rgb ambient{};
+  uint32_t ambient_brightness=0xffffffff;
+#endif
+} YlxdRequest;
 #ifdef MT7697_LAMP_CEILING4
 // Ceiling 4: Tasmota split light (SetOption37 128). Power1/Dimmer1/Color is the ambient
 // RGB light, Power2/Dimmer2/CT the white group (daylight or, with LampNight, night LED).
 ylxd01yl::AmbientFade YlxdAmbientFade;
-// Last requests: either light can trigger FUNC_SET_CHANNELS, the other one's fade continues.
-struct {
-  ylxd01yl::Duties white{}; ylxd01yl::Rgb ambient{};
-  uint32_t white_brightness=0xffffffff, ambient_brightness=0xffffffff;
-  uint8_t night=0xff;
-} YlxdRequest;
 constexpr uint32_t kYlxdWhitePower = 2, kYlxdAmbientPower = 1;
 constexpr uint32_t kYlxdWhiteDimmer = 2, kYlxdWhiteDevice = 2;
 #else
@@ -58,7 +64,36 @@ void YlxdSwitchGroup(uint32_t night, bool publish) {
   if (Settings->save_data) TasmotaGlobal.save_data_counter = 2;
   if (publish && Settings->flag3.hass_tele_on_power) MqttPublishTeleState();
 }
-void YlxdSelectNight(uint32_t night) { YlxdSwitchGroup(night, true); }
+
+// Schedule (LampPowerOnMode 3 and 4): the group is chosen on a power-on and whenever the
+// white group is switched on without naming a group. It never changes a light that is on,
+// except for the one decision that had to wait for the time after a power cut.
+bool YlxdPending = false;     // started without a valid time: decide once it is known
+bool YlxdExplicit = false;    // group chosen while off: the next switch-on keeps it
+bool YlxdWasOn = false, YlxdFirstFrame = true;
+bool YlxdScheduled(void) { return Settings->lamp_power_on_mode >= 3; }
+bool YlxdScheduledNight(void) {
+  YlxdPending = !RtcTime.valid;
+  if (!RtcTime.valid) return true;  // Unknown time: no bright light at night.
+  const unsigned minute = RtcTime.hour * 60 + RtcTime.minute;
+  if (Settings->lamp_power_on_mode == 4) {
+    // 20:00 in standard time, 22:00 in daylight saving time (Timezone 99), until 07:00.
+    const bool summer = Settings->timezone == 99 &&
+        RtcTimeZoneOffset(Rtc.utc_time) == uint32_t(Settings->toffset[1] * 60);
+    return ylxd01yl::isNight(minute, (summer ? 22 : 20) * 60, 7 * 60);
+  }
+  return ylxd01yl::isNight(minute, Settings->lamp_night_start, Settings->lamp_night_end);
+}
+void YlxdSchedulePoll(void) {
+  if (!YlxdPending || !RtcTime.valid) return;
+  if (YlxdScheduled() && YlxdWhitePower()) YlxdSwitchGroup(YlxdScheduledNight(), true);
+  YlxdPending = false;
+}
+void YlxdSelectNight(uint32_t night) {
+  YlxdExplicit = !YlxdWhitePower();
+  YlxdPending = false;
+  YlxdSwitchGroup(night, true);
+}
 
 // Kelvin for a CT in mired; the end points map to the stock table's 2700 K and 6500 K.
 unsigned YlxdKelvin(unsigned mired) {
@@ -133,7 +168,9 @@ void CmndLampNightLight(void) {
       if (!YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_ON, SRC_LIGHT);
     } else if (Settings->lamp_night) {
       if (YlxdWhitePower()) ExecuteCommandPower(kYlxdWhiteDevice, POWER_OFF, SRC_LIGHT);
-      YlxdSelectNight(0);
+      // Not a choice for the next switch-on: the schedule still decides then.
+      YlxdPending = YlxdExplicit = false;
+      YlxdSwitchGroup(0, true);
     }
   }
   YlxdNightLightResponse();
@@ -210,14 +247,29 @@ void CmndLampNight(void) {
 // LampPowerOnMode 0: the white group starts as daylight after a power cut (default).
 // LampPowerOnMode 1: it starts with the group used last (daylight or night LED).
 // LampPowerOnMode 2: it starts as the night LED.
+// LampPowerOnMode 3: it starts as the night LED between LampNightStart and LampNightEnd.
+// LampPowerOnMode 4: the same with fixed seasonal times, see YlxdScheduledNight().
 // Software restarts and OTA always keep the last group.
 void CmndLampPowerOnMode(void) {
-  if (XdrvMailbox.data_len && XdrvMailbox.payload >= 0 && XdrvMailbox.payload <= 2) {
+  if (XdrvMailbox.data_len && XdrvMailbox.payload >= 0 && XdrvMailbox.payload <= 4) {
+    YlxdPending = YlxdExplicit = false;
     Settings->lamp_power_on_mode = XdrvMailbox.payload;
     if (Settings->save_data) TasmotaGlobal.save_data_counter = 2;
   }
   Response_P(PSTR("{\"LampPowerOnMode\":%u}"), Settings->lamp_power_on_mode);
 }
+// LampNightStart 22:00, LampNightEnd 06:00: local times for LampPowerOnMode 3.
+void YlxdNightBoundary(bool start) {
+  uint16_t& value = start ? Settings->lamp_night_start : Settings->lamp_night_end;
+  const int minute = ylxd01yl::parseMinute(XdrvMailbox.data, XdrvMailbox.data_len);
+  if (minute >= 0 && minute != (start ? Settings->lamp_night_end : Settings->lamp_night_start)) {
+    value = minute;
+    if (Settings->save_data) TasmotaGlobal.save_data_counter = 2;
+  }
+  Response_P(PSTR("{\"LampNight%s\":\"%02u:%02u\"}"), start ? "Start" : "End", value / 60, value % 60);
+}
+void CmndLampNightStart(void) { YlxdNightBoundary(true); }
+void CmndLampNightEnd(void) { YlxdNightBoundary(false); }
 void CmndLampStatus(void) {
   ylxd01yl::PwmStatus state;
   const bool ok = YlxdPwm.status(state);
@@ -242,9 +294,10 @@ void CmndLampStatus(void) {
 #endif
   ResponseAppend_P(PSTR("}}"));
 }
-const char kYlxdCommands[] PROGMEM = "Lamp|Night|Status|NightLight|DayLight|PowerOnMode";
+const char kYlxdCommands[] PROGMEM = "Lamp|Night|Status|NightLight|DayLight|PowerOnMode|NightStart|NightEnd";
 void (* const YlxdCommands[])(void) PROGMEM = { &CmndLampNight, &CmndLampStatus, &CmndLampNightLight,
-                                                &CmndLampDayLight, &CmndLampPowerOnMode };
+                                                &CmndLampDayLight, &CmndLampPowerOnMode,
+                                                &CmndLampNightStart, &CmndLampNightEnd };
 int8_t YlxdPowerOnGroup = -1;  // group to select in FUNC_PRE_INIT, -1 none
 
 bool Xlgt12(uint32_t function) {
@@ -289,15 +342,28 @@ bool Xlgt12(uint32_t function) {
         Settings->lamp_power_on_mode=0;
         Settings->lamp_config_version=4;
       }
+      if (Settings->lamp_config_version < 5 || Settings->lamp_night_start >= 1440 ||
+          Settings->lamp_night_end >= 1440 || Settings->lamp_night_start == Settings->lamp_night_end) {
+        Settings->lamp_night_start=22*60;
+        Settings->lamp_night_end=6*60;
+        if (Settings->lamp_config_version < 5) {
+          if (Settings->lamp_power_on_mode > 2) Settings->lamp_power_on_mode=0;
+          Settings->lamp_config_version=5;
+        }
+      }
       Settings->light_correction=0;
       Settings->lamp_night = Settings->lamp_night == 1;
-      if (Settings->lamp_power_on_mode > 2) Settings->lamp_power_on_mode = 0;
+      if (Settings->lamp_power_on_mode > 4) Settings->lamp_power_on_mode = 0;
+      YlxdPending = YlxdExplicit = YlxdWasOn = false;
+      YlxdFirstFrame = true;
+      YlxdRequest = YlxdRequests{};
       // After a power cut (wall switch, relay) start as daylight (LampPowerOnMode 0) or the
-      // night LED (2); 1 keeps the last group. The group is switched in FUNC_PRE_INIT, once
+      // night LED (2) or by schedule (3, 4); 1 keeps the last group. The group is switched in FUNC_PRE_INIT, once
       // the light state holds the dimmers.
       YlxdPowerOnGroup = -1;
       if (ResetReason() == REASON_DEFAULT_RST && Settings->lamp_power_on_mode != 1) {
-        YlxdPowerOnGroup = Settings->lamp_power_on_mode == 2 ? 1 : 0;
+        YlxdPowerOnGroup = YlxdScheduled() ? YlxdScheduledNight() :
+                           Settings->lamp_power_on_mode == 2;
       }
       Settings->flag3.pwm_multi_channels = false;
       Settings->flag4.pwm_ct_mode = false;
@@ -320,8 +386,14 @@ bool Xlgt12(uint32_t function) {
       YlxdPowerOnGroup = -1;
       return true;
     case FUNC_SET_CHANNELS: {
-      const unsigned dimmer=YlxdWhiteDimmer();
       const bool power=YlxdWhitePower();
+      if (!power) YlxdPending=false;
+      else if (YlxdScheduled() && !YlxdWasOn && !YlxdFirstFrame && !YlxdExplicit)
+        YlxdSwitchGroup(YlxdScheduledNight(),false);
+      if (power) YlxdExplicit=false;
+      YlxdWasOn=power;
+      YlxdFirstFrame=false;
+      const unsigned dimmer=YlxdWhiteDimmer();
       if (Settings->light_scheme == LS_POWER) {
         if (Settings->lamp_night) Settings->lamp_night_dimmer=dimmer;
         else Settings->lamp_day_dimmer=dimmer;
@@ -332,13 +404,13 @@ bool Xlgt12(uint32_t function) {
           Light.fade_initialized && Settings->light_scheme == LS_POWER) ?
           LightGetSpeedSetting()*500u : 0;
       const uint32_t now=millis();
-#ifdef MT7697_LAMP_CEILING4
       if (!ylxd01yl::equal(YlxdRequest.white,target) ||
           YlxdRequest.white_brightness!=(power?dimmer:0) || YlxdRequest.night!=Settings->lamp_night) {
         YlxdRequest.white=target; YlxdRequest.white_brightness=power?dimmer:0;
         YlxdRequest.night=Settings->lamp_night;
         YlxdFade.set(target,Settings->lamp_night,power?dimmer:0,duration,now);
       }
+#ifdef MT7697_LAMP_CEILING4
       uint8_t red,green,blue;
       light_state.getRGB(&red,&green,&blue);
       const unsigned ambient_dimmer=(Light.power & kYlxdAmbientPower) ? light_state.getDimmer(1) : 0;
@@ -349,8 +421,6 @@ bool Xlgt12(uint32_t function) {
         YlxdAmbientFade.set(ambient,ambient_dimmer,duration,now);
       }
       YlxdAmbientFade.poll(now);
-#else
-      YlxdFade.set(target,Settings->lamp_night,power?dimmer:0,duration,now);
 #endif
       YlxdFade.poll(now);
       Light.fade_initialized=true;
@@ -363,6 +433,7 @@ bool Xlgt12(uint32_t function) {
       return true;
     }
     case FUNC_LOOP: {
+      YlxdSchedulePoll();
       bool changed=YlxdFade.poll(millis());
       Light.fade_running=YlxdFade.active();
 #ifdef MT7697_LAMP_CEILING4
@@ -391,12 +462,11 @@ bool Xlgt12(uint32_t function) {
       return true;
     }
     case FUNC_ABOUT_TO_RESTART:
+      YlxdPending=false;
       YlxdFade.off();
+      YlxdRequest = YlxdRequests{};
 #ifdef MT7697_LAMP_CEILING4
       YlxdAmbientFade.off();
-      YlxdRequest = {};
-      YlxdRequest.white_brightness = YlxdRequest.ambient_brightness = 0xffffffff;
-      YlxdRequest.night = 0xff;
 #endif
       Light.fade_running=false;
       if (YlxdReady) YlxdPwm.off();
